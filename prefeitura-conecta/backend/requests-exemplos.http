@@ -1,0 +1,78 @@
+### Variáveis
+@base = http://localhost:8080
+
+### Catálogo (público)
+GET {{base}}/api/catalogo/categorias
+
+### Cadastro de cidadão (público) — CPF precisa ter dígitos verificadores válidos
+POST {{base}}/api/usuarios
+Content-Type: application/json
+
+{"nome":"Maria Souza","email":"maria@exemplo.com","cpf":"52998224725","endereco":"Rua das Acácias, 45","senha":"minhaSenha123"}
+
+### Login (público) — guarda o token para as próximas requisições
+# @name login
+POST {{base}}/api/auth/login
+Content-Type: application/json
+
+{"login":"52998224725","senha":"minhaSenha123"}
+
+###
+@token = {{login.response.body.token}}
+
+### Dados do cidadão logado
+GET {{base}}/api/auth/me
+Authorization: Bearer {{token}}
+
+### Registrar reclamação (o cidadão vem do token; categoriaId deve existir no catálogo)
+POST {{base}}/api/reclamacoes
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{"categoriaId":1,"descricao":"Buraco próximo à esquina.","cep":"01001000","logradouro":"Praça da Sé","numero":"100","bairro":"Sé","cidade":"São Paulo","uf":"SP"}
+
+### Registrar reclamação com localização exata (opcional; latitude e longitude sempre juntas)
+POST {{base}}/api/reclamacoes
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{"categoriaId":5,"descricao":"Poste apagado há uma semana.","cep":"01001000","logradouro":"Praça da Sé","numero":"S/N","bairro":"Sé","cidade":"São Paulo","uf":"SP","referencia":"Em frente à catedral","latitude":-23.550520,"longitude":-46.633308}
+
+### Enviar fotos da reclamação 1 (multipart, campo "arquivos"; até 5 fotos JPG/PNG de 5 MB)
+POST {{base}}/api/reclamacoes/1/anexos
+Authorization: Bearer {{token}}
+Content-Type: multipart/form-data; boundary=LIMITE
+
+--LIMITE
+Content-Disposition: form-data; name="arquivos"; filename="buraco.jpg"
+Content-Type: image/jpeg
+
+< ./buraco.jpg
+--LIMITE--
+
+### Listar fotos da reclamação 1
+GET {{base}}/api/reclamacoes/1/anexos
+Authorization: Bearer {{token}}
+
+### Baixar a foto 1
+GET {{base}}/api/anexos/1/arquivo
+Authorization: Bearer {{token}}
+
+### Meus protocolos (recomendado)
+GET {{base}}/api/protocolos/meus
+Authorization: Bearer {{token}}
+
+### Meus protocolos (compatível com o contrato original — só aceita o próprio id)
+GET {{base}}/api/protocolos/usuario/1
+Authorization: Bearer {{token}}
+
+### Consultar protocolo pelo ID
+GET {{base}}/api/protocolos/1
+Authorization: Bearer {{token}}
+
+### Consultar protocolo pelo código público
+GET {{base}}/api/protocolos/codigo/PC-20261115-A1B2C3D4
+Authorization: Bearer {{token}}
+
+### Sem token → 401
+GET {{base}}/api/protocolos/meus
