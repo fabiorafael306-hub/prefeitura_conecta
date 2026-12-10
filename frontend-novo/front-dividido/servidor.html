@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Painel do Servidor • Prefeitura Conecta</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body data-page="servidor">
+
+    <div class="app-layout">
+        <!-- Menu Lateral -->
+        <aside class="sidebar" aria-label="Menu principal">
+            <a href="index.html" class="sidebar-item" id="nav-inicio">
+                <i class="fa-solid fa-house"></i>
+                <span>Meu Painel</span>
+            </a>
+            <a href="index.html?novo=1" class="sidebar-item" id="nav-novo">
+                <i class="fa-solid fa-circle-plus"></i>
+                <span>Novo Protocolo</span>
+            </a>
+            <a href="protocolos.html" class="sidebar-item" id="nav-protocolos">
+                <i class="fa-solid fa-pen"></i>
+                <span>Meus Protocolos</span>
+            </a>
+
+            <div class="sidebar-divider"></div>
+
+            <a href="login.html" class="sidebar-item" id="nav-login">
+                <i class="fa-solid fa-right-to-bracket"></i>
+                <span>Entrar</span>
+            </a>
+            <a href="cadastro.html" class="sidebar-item" id="nav-cadastro">
+                <i class="fa-solid fa-user-plus"></i>
+                <span>Cadastrar</span>
+            </a>
+
+            <div class="sidebar-divider"></div>
+
+            <a href="servidor.html" class="sidebar-item temp-server active" id="nav-servidor">
+                <i class="fa-solid fa-shield-halved"></i>
+                <span>[Temp] Servidor</span>
+            </a>
+        </aside>
+
+        <!-- Área Principal -->
+        <main class="main-content" id="main-content-area">
+            <section id="view-servidor" class="view-section active inner-padded-view">
+                <div class="servidor-hero-banner">
+                    <div class="servidor-topbar">
+                        <div>
+                            <h1 class="page-heading">Bom dia, Helena.</h1>
+                            <p class="page-date">Quarta-feira, 09 de Dezembro de 2026 • Painel do Servidor</p>
+                        </div>
+                        <div class="servidor-profile-pill">
+                            <div class="servidor-avatar">HL</div>
+                            <div>
+                                <div class="servidor-nome">Helena Luz</div>
+                                <div class="servidor-matricula">112256486</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="servidor-semanais-header">
+                        <h2 class="section-card-title no-margin">Protocolos semanais</h2>
+                        <button type="button" class="btn-remover-filtros-pill" onclick="removerFiltrosServidor()">
+                            <i class="fa-solid fa-filter-circle-xmark"></i> Remover filtros
+                        </button>
+                    </div>
+
+                    <div class="status-filter-grid" id="cards-filtro-servidor">
+                        <div class="status-filter-card recebida" data-status="Recebida" onclick="toggleFiltroStatusServidor('Recebida')">
+                            <div class="status-card-top">
+                                <span class="status-dot-label"><span class="status-dot"></span>Status</span>
+                                <span class="status-card-count" id="count-recebida">0</span>
+                            </div>
+                            <div class="status-card-title">Recebida</div>
+                            <div class="status-card-footer">Filtrar protocolos</div>
+                        </div>
+
+                        <div class="status-filter-card analise" data-status="Em análise" onclick="toggleFiltroStatusServidor('Em análise')">
+                            <div class="status-card-top">
+                                <span class="status-dot-label"><span class="status-dot"></span>Status</span>
+                                <span class="status-card-count" id="count-analise">0</span>
+                            </div>
+                            <div class="status-card-title">Em análise</div>
+                            <div class="status-card-footer">Filtrar protocolos</div>
+                        </div>
+
+                        <div class="status-filter-card execucao" data-status="Em execução" onclick="toggleFiltroStatusServidor('Em execução')">
+                            <div class="status-card-top">
+                                <span class="status-dot-label"><span class="status-dot"></span>Status</span>
+                                <span class="status-card-count" id="count-execucao">0</span>
+                            </div>
+                            <div class="status-card-title">Em execução</div>
+                            <div class="status-card-footer">Filtrar protocolos</div>
+                        </div>
+
+                        <div class="status-filter-card concluida" data-status="Concluída" onclick="toggleFiltroStatusServidor('Concluída')">
+                            <div class="status-card-top">
+                                <span class="status-dot-label"><span class="status-dot"></span>Status</span>
+                                <span class="status-card-count" id="count-concluida">0</span>
+                            </div>
+                            <div class="status-card-title">Concluída</div>
+                            <div class="status-card-footer">Filtrar protocolos</div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="highlights-grid">
+                    <div class="highlight-box">
+                        <div class="highlight-label">Subprefeitura com mais solicitações</div>
+                        <div class="highlight-value" id="destaque-subprefeitura">Centro-Sul</div>
+                    </div>
+                    <div class="highlight-box">
+                        <div class="highlight-label">Tipo de problema com mais solicitações</div>
+                        <div class="highlight-value" id="destaque-problema">Lâmpada Queimada</div>
+                    </div>
+                </div>
+
+                <div class="card card-compact">
+                    <div class="servidor-lista-header">
+                        <h3 class="section-card-title no-margin" id="titulo-lista-servidor">Solicitações</h3>
+                        <input type="text" id="filtro-busca-servidor" class="busca-servidor-input" placeholder="Buscar por protocolo, tipo de problema ou região..." oninput="renderizarListaServidor()">
+                    </div>
+
+                    <div class="protocols-table-header servidor-header">
+                        <div>Número do protocolo</div>
+                        <div>Região / Subprefeitura</div>
+                        <div>Status</div>
+                        <div>Atualizado em</div>
+                        <div>Solicitação feita em</div>
+                    </div>
+
+                    <div id="lista-protocolos-servidor"></div>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <footer class="app-footer" id="global-footer">
+        Projeto acadêmico de MVP para gestão de zeladoria urbana — 2026
+    </footer>
+
+    <!-- Modal de Detalhes com Ação do Servidor -->
+    <div id="modal-detalhe" class="modal-overlay">
+        <div class="modal-content">
+            <div class="modal-header-flex">
+                <div>
+                    <span class="modal-kicker">Comprovante de Solicitação</span>
+                    <h3 id="modal-servico-titulo" class="modal-title-lg">Lâmpada Queimada</h3>
+                </div>
+                <button type="button" class="modal-close-btn" onclick="fecharModalDetalhe()" aria-label="Fechar">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+
+            <div class="timeline-wrapper">
+                <div class="timeline" id="modal-timeline"></div>
+            </div>
+
+            <div class="protocol-ticket">
+                <div class="ticket-main-section">
+                    <div class="ticket-top-row">
+                        <div>
+                            <div class="ticket-caption">Número do protocolo</div>
+                            <div class="ticket-number-hero" id="modal-protocolo-num">55221452366952</div>
+                        </div>
+                        <div id="modal-badge-container"></div>
+                    </div>
+
+                    <div class="ticket-grid-info">
+                        <div>
+                            <p class="ticket-field-label">Solicitante</p>
+                            <p id="modal-solicitante" class="ticket-field-value">Samuel Souza</p>
+                        </div>
+                        <div>
+                            <p class="ticket-field-label">Registrado em</p>
+                            <p id="modal-data" class="ticket-field-value">03/12/2026</p>
+                        </div>
+                        <div>
+                            <p class="ticket-field-label">Região (Subprefeitura)</p>
+                            <p id="modal-regiao" class="ticket-field-value">Centro-Sul</p>
+                        </div>
+                        <div>
+                            <p class="ticket-field-label">Última atualização</p>
+                            <p id="modal-atualizacao" class="ticket-field-value">09/12/2026</p>
+                        </div>
+                        <div class="ticket-col-span-2">
+                            <p class="ticket-field-label">Endereço da ocorrência</p>
+                            <p id="modal-endereco" class="ticket-field-value">Rua Indio Sepé, 1082 - Harmonia</p>
+                        </div>
+                        <div class="ticket-col-span-2">
+                            <p class="ticket-field-label">Descrição / Observação</p>
+                            <p id="modal-obs" class="ticket-field-obs">Poste queimado em frente à UBS.</p>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="ticket-perforation"></div>
+
+                <div class="ticket-stub-section">
+                    <div class="ticket-stub-block">
+                        <p class="ticket-stub-title">Fotografias anexadas</p>
+                        <div id="modal-anexos-container"></div>
+                    </div>
+
+                    <div>
+                        <p class="ticket-stub-title">Local informado no mapa</p>
+                        <div class="discrete-map-box">
+                            <div class="discrete-map-canvas">
+                                <svg width="100%" height="100%" viewBox="0 0 600 120" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+                                    <rect width="600" height="120" fill="#eef1ec" />
+                                    <rect x="420" y="14" width="64" height="36" rx="4" fill="#dfebd8" />
+                                    <rect x="75" y="70" width="80" height="34" rx="4" fill="#dfebd8" />
+                                    <path d="M0 32 L600 44 M0 82 L600 94 M120 0 L108 120 M245 0 L235 120 M375 0 L365 120 M505 0 L495 120" stroke="#ffffff" stroke-width="6" />
+                                    <path d="M0 58 L600 66" stroke="#fde68a" stroke-width="8" />
+                                    <path d="M0 58 L600 66" stroke="#ffffff" stroke-width="4" />
+                                    <g transform="translate(292, 34)">
+                                        <ellipse cx="8" cy="28" rx="6" ry="2.5" fill="rgba(15,23,42,0.22)" />
+                                        <path d="M8 0 C3.6 0 0 3.6 0 8 C0 14 8 26 8 26 C8 26 16 14 16 8 C16 3.6 12.4 0 8 0 Z" fill="#1d4ed8" stroke="#ffffff" stroke-width="1.5" />
+                                        <circle cx="8" cy="8" r="3" fill="#ffffff" />
+                                    </g>
+                                </svg>
+                            </div>
+                            <div class="discrete-map-footer">
+                                <span><i class="fa-solid fa-location-dot map-pin-icon"></i> Ponto marcado: <strong id="modal-coordenadas">-29.908880, -51.211676</strong></span>
+                                <a id="modal-link-mapa" href="#" target="_blank" rel="noopener noreferrer" class="map-external-link">Abrir no mapa <i class="fa-solid fa-arrow-up-right-from-square map-link-icon"></i></a>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div id="painel-acao-servidor" class="servidor-acao-box">
+                <h4 class="servidor-acao-title">Movimentação de Status (Painel do Servidor)</h4>
+                <div class="servidor-acao-grid">
+                    <select id="select-novo-status" onchange="verificarMotivoNaoProcedente()">
+                        <option value="Recebida">Recebida</option>
+                        <option value="Em análise">Em análise</option>
+                        <option value="Em execução">Em execução</option>
+                        <option value="Concluída">Concluída</option>
+                        <option value="Não procedente">Não procedente</option>
+                    </select>
+                    <button type="button" class="btn" onclick="abrirConfirmacaoStatus()">Salvar Alteração</button>
+                </div>
+                <div id="container-motivo-nao-procedente" class="motivo-nao-procedente-box">
+                    <label class="motivo-label">Motivo técnico obrigatório para "Não procedente":</label>
+                    <select id="select-motivo">
+                        <option value="Endereço não localizado ou inexistente no município">Endereço não localizado ou inexistente no município</option>
+                        <option value="Atribuição de competência estadual ou federal">Atribuição de competência estadual ou federal</option>
+                        <option value="Solicitação duplicada de protocolo já em andamento">Solicitação duplicada de protocolo já em andamento</option>
+                        <option value="Impropriedade técnica comprovada em vistoria in loco">Impropriedade técnica comprovada em vistoria in loco</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="modal-footer-actions">
+                <button type="button" class="btn" onclick="baixarProtocoloPorId(protocoloEmEdicaoId)">
+                    <i class="fa-solid fa-download"></i> Baixar protocolo
+                </button>
+                <button type="button" class="btn btn-outline" onclick="fecharModalDetalhe()">Fechar</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal de Confirmação de Status -->
+    <div id="modal-confirmar-status" class="modal-overlay modal-overlay-top">
+        <div class="modal-content modal-content-sm">
+            <h3 class="confirm-title">Confirmar alteração de status</h3>
+            <p id="texto-confirmacao-status" class="confirm-text"></p>
+            <div class="modal-footer-end">
+                <button type="button" class="btn btn-outline" onclick="fecharConfirmacaoStatus()">Cancelar</button>
+                <button type="button" class="btn" onclick="executarAlteracaoStatus()">Confirmar</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="toast-container"></div>
+    <script src="app.js"></script>
+</body>
+</html>
