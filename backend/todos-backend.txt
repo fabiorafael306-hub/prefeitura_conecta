@@ -1,0 +1,2576 @@
+﻿
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\admin\controller\AdminController.java =====
+
+package com.prefeitura.conecta.admin.controller;
+
+import com.prefeitura.conecta.admin.dto.*;
+import com.prefeitura.conecta.admin.service.AdminService;
+import com.prefeitura.conecta.protocolo.entity.StatusProtocolo;
+import jakarta.validation.Valid;
+import org.springframework.data.domain.Page;
+import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.web.bind.annotation.*;
+
+import java.time.LocalDate;
+
+@RestController
+@RequestMapping("/api/admin")
+public class AdminController {
+ private final AdminService service;
+ public AdminController(AdminService service){this.service=service;}
+
+ @GetMapping("/protocolos")
+ public Page<AdminProtocoloResponse> listar(
+  @RequestParam(required=false) StatusProtocolo status,
+  @RequestParam(required=false) String categoria,
+  @RequestParam(required=false) @DateTimeFormat(iso=DateTimeFormat.ISO.DATE) LocalDate dataInicio,
+  @RequestParam(required=false) @DateTimeFormat(iso=DateTimeFormat.ISO.DATE) LocalDate dataFim,
+  @RequestParam(required=false) String codigo,
+  @RequestParam(defaultValue="0") int pagina,
+  @RequestParam(defaultValue="20") int tamanho
+ ) {
+  return service.listar(status,categoria,dataInicio,dataFim,codigo,pagina,tamanho);
+ }
+
+ @PatchMapping("/protocolos/{id}/status")
+ public AdminProtocoloResponse atualizarStatus(
+  @PathVariable Long id,
+  @Valid @RequestBody StatusAtualizacaoRequest request
+ ) {
+  return service.atualizarStatus(id,request.status());
+ }
+
+ @GetMapping("/dashboard")
+ public DashboardAdminResponse dashboard(){return service.dashboard();}
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\admin\dto\AdminProtocoloResponse.java =====
+
+package com.prefeitura.conecta.admin.dto;
+
+import com.prefeitura.conecta.protocolo.entity.Protocolo;
+import java.time.Duration;
+import java.time.LocalDateTime;
+
+public record AdminProtocoloResponse(
+ Long id,
+ String codigo,
+ String status,
+ LocalDateTime criadoEm,
+ long diasAguardando,
+ boolean aguardandoHaMaisDeSeteDias,
+ String nomeSolicitante,
+ String categoria,
+ String tipoProblema,
+ String descricao,
+ String endereco
+) {
+ public static AdminProtocoloResponse from(Protocolo p, LocalDateTime agora) {
+  var r=p.getReclamacao();
+  long dias=Math.max(0, Duration.between(p.getCriadoEm(), agora).toDays());
+  return new AdminProtocoloResponse(
+   p.getId(), p.getCodigo(), p.getStatus().name(), p.getCriadoEm(), dias,
+   !p.getStatus().name().equals("CONCLUIDO") && dias >= 7,
+   r.getUsuario().getNome(), r.getCategoria().getNomeArea(),
+   r.getCategoria().getNomeTipo(), r.getDescricao(), r.getEndereco()
+  );
+ }
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\admin\dto\CategoriaDashboardResponse.java =====
+
+package com.prefeitura.conecta.admin.dto;
+
+public record CategoriaDashboardResponse(String categoria, long quantidade) {}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\admin\dto\DashboardAdminResponse.java =====
+
+package com.prefeitura.conecta.admin.dto;
+
+import java.util.List;
+
+public record DashboardAdminResponse(
+ long totalProtocolos,
+ long emAnalise,
+ long emAberto,
+ long concluidos,
+ long aguardandoHaMaisDeSeteDias,
+ List<CategoriaDashboardResponse> porCategoria
+) {}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\admin\dto\StatusAtualizacaoRequest.java =====
+
+package com.prefeitura.conecta.admin.dto;
+
+import com.prefeitura.conecta.protocolo.entity.StatusProtocolo;
+import jakarta.validation.constraints.NotNull;
+
+public record StatusAtualizacaoRequest(@NotNull StatusProtocolo status) {}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\admin\service\AdminService.java =====
+
+package com.prefeitura.conecta.admin.service;
+
+import com.prefeitura.conecta.admin.dto.*;
+import com.prefeitura.conecta.protocolo.entity.Protocolo;
+import com.prefeitura.conecta.protocolo.entity.StatusProtocolo;
+import com.prefeitura.conecta.protocolo.repository.ProtocoloRepository;
+import org.springframework.data.domain.*;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import org.springframework.data.jpa.domain.Specification;
+import jakarta.persistence.criteria.Predicate;
+import java.util.ArrayList;
+import java.util.Locale;
+import java.util.NoSuchElementException;
+
+@Service
+public class AdminService {
+ private static final int DIAS_DE_ALERTA=7;
+ private final ProtocoloRepository protocolos;
+
+ public AdminService(ProtocoloRepository protocolos){this.protocolos=protocolos;}
+
+ @Transactional(readOnly=true)
+ public Page<AdminProtocoloResponse> listar(
+  StatusProtocolo status, String categoria, LocalDate dataInicio,
+  LocalDate dataFim, String codigo, int pagina, int tamanho
+ ) {
+  if(pagina<0) throw new IllegalArgumentException("A pÃ¡gina nÃ£o pode ser negativa.");
+  if(tamanho<1 || tamanho>100) throw new IllegalArgumentException("O tamanho da pÃ¡gina deve estar entre 1 e 100.");
+  if(dataInicio!=null && dataFim!=null && dataFim.isBefore(dataInicio))
+   throw new IllegalArgumentException("A data final nÃ£o pode ser anterior Ã  data inicial.");
+
+  LocalDateTime inicio=dataInicio==null?null:dataInicio.atStartOfDay();
+  // Limite exclusivo: inclui todo o dia informado em dataFim.
+  LocalDateTime fim=dataFim==null?null:dataFim.plusDays(1).atStartOfDay();
+  Pageable pageable=PageRequest.of(pagina,tamanho, Sort.by("criadoEm", "id").ascending());
+  LocalDateTime agora=LocalDateTime.now();
+
+  String categoriaFiltro=normalizar(categoria);
+  String codigoFiltro=normalizar(codigo);
+  Specification<Protocolo> filtros=(root, query, cb)-> {
+   var condicoes=new ArrayList<Predicate>();
+   if(status!=null) condicoes.add(cb.equal(root.get("status"),status));
+   if(inicio!=null) condicoes.add(cb.greaterThanOrEqualTo(root.<LocalDateTime>get("criadoEm"),inicio));
+   if(fim!=null) condicoes.add(cb.lessThan(root.<LocalDateTime>get("criadoEm"),fim));
+   if(categoriaFiltro!=null) {
+    var c=root.join("reclamacao").join("categoria");
+    String termo="%"+categoriaFiltro.toLowerCase(Locale.ROOT)+"%";
+    condicoes.add(cb.or(cb.like(cb.lower(c.<String>get("nomeArea")),termo),
+                        cb.like(cb.lower(c.<String>get("codigoArea")),termo)));
+   }
+   if(codigoFiltro!=null) {
+    String termo="%"+codigoFiltro.toLowerCase(Locale.ROOT)+"%";
+    condicoes.add(cb.like(cb.lower(root.<String>get("codigo")),termo));
+   }
+   return cb.and(condicoes.toArray(Predicate[]::new));
+  };
+  return protocolos.findAll(filtros,pageable).map(p->AdminProtocoloResponse.from(p,agora));
+ }
+
+ @Transactional
+ public AdminProtocoloResponse atualizarStatus(Long id, StatusProtocolo novoStatus) {
+  if(novoStatus==null) throw new IllegalArgumentException("Status Ã© obrigatÃ³rio.");
+  Protocolo protocolo=protocolos.buscarCompletoPorId(id)
+   .orElseThrow(()->new NoSuchElementException("Protocolo nÃ£o encontrado."));
+  protocolo.atualizarStatus(novoStatus);
+  return AdminProtocoloResponse.from(protocolo,LocalDateTime.now());
+ }
+
+ @Transactional(readOnly=true)
+ public DashboardAdminResponse dashboard() {
+  long total=protocolos.count();
+  long emAnalise=protocolos.countByStatus(StatusProtocolo.EM_ANALISE);
+  long emAberto=protocolos.countByStatus(StatusProtocolo.EM_ABERTO);
+  long concluidos=protocolos.countByStatus(StatusProtocolo.CONCLUIDO);
+  long antigos=protocolos.contarAguardandoHaMaisDe(
+   StatusProtocolo.CONCLUIDO, LocalDateTime.now().minusDays(DIAS_DE_ALERTA)
+  );
+  var categorias=protocolos.contarPorCategoria().stream()
+   .map(linha->new CategoriaDashboardResponse((String)linha[0],(Long)linha[1]))
+   .toList();
+  return new DashboardAdminResponse(total,emAnalise,emAberto,concluidos,antigos,categorias);
+ }
+
+ private String normalizar(String valor) {
+  return valor==null || valor.isBlank()?null:valor.trim();
+ }
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\anexo\controller\AnexoController.java =====
+
+package com.prefeitura.conecta.anexo.controller;
+import com.prefeitura.conecta.anexo.dto.AnexoResponse;
+import com.prefeitura.conecta.anexo.service.AnexoService;
+import com.prefeitura.conecta.shared.security.UsuarioAutenticado;
+import org.springframework.http.*;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.List;
+/** Fotos das ocorrÃªncias. Todos os endpoints exigem JWT e verificam se a reclamaÃ§Ã£o Ã© do cidadÃ£o. */
+@RestController @RequestMapping("/api")
+public class AnexoController {
+ private final AnexoService service;
+ public AnexoController(AnexoService service){this.service=service;}
+
+ /** Envia 1 ou mais fotos (campo multipart "arquivos"). Tudo ou nada. */
+ @PostMapping(path="/reclamacoes/{reclamacaoId}/anexos",consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
+ @ResponseStatus(HttpStatus.CREATED)
+ public List<AnexoResponse> enviar(@PathVariable Long reclamacaoId,@RequestPart("arquivos") List<MultipartFile> arquivos,
+                                   @AuthenticationPrincipal Jwt jwt){
+  return service.enviar(reclamacaoId,arquivos,UsuarioAutenticado.from(jwt));
+ }
+
+ @GetMapping("/reclamacoes/{reclamacaoId}/anexos")
+ public List<AnexoResponse> listar(@PathVariable Long reclamacaoId,@AuthenticationPrincipal Jwt jwt){
+  return service.listar(reclamacaoId,UsuarioAutenticado.from(jwt));
+ }
+
+ /** Entrega a imagem. Cache sÃ³ no navegador do prÃ³prio usuÃ¡rio; nosniff impede o navegador de "adivinhar" o tipo. */
+ @GetMapping("/anexos/{id}/arquivo")
+ public ResponseEntity<byte[]> baixar(@PathVariable Long id,@AuthenticationPrincipal Jwt jwt){
+  var a=service.baixar(id,UsuarioAutenticado.from(jwt));
+  return ResponseEntity.ok()
+   .contentType(MediaType.parseMediaType(a.tipoConteudo()))
+   .cacheControl(CacheControl.maxAge(Duration.ofHours(1)).cachePrivate())
+   .header(HttpHeaders.CONTENT_DISPOSITION,ContentDisposition.inline().filename(a.nomeOriginal(),StandardCharsets.UTF_8).build().toString())
+   .header("X-Content-Type-Options","nosniff")
+   .body(a.dados());
+ }
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\anexo\dto\AnexoResponse.java =====
+
+package com.prefeitura.conecta.anexo.dto;
+import com.prefeitura.conecta.anexo.entity.Anexo;
+import java.time.LocalDateTime;
+/** Metadados da foto. O arquivo Ã© baixado em GET /api/anexos/{id}/arquivo (com o token). */
+public record AnexoResponse(Long id,Long reclamacaoId,String nomeOriginal,String tipoConteudo,Integer tamanhoBytes,
+ Integer largura,Integer altura,LocalDateTime criadoEm,String url) {
+ public static AnexoResponse from(Anexo a,Long reclamacaoId){
+  return new AnexoResponse(a.getId(),reclamacaoId,a.getNomeOriginal(),a.getTipoConteudo(),a.getTamanhoBytes(),
+   a.getLargura(),a.getAltura(),a.getCriadoEm(),"/api/anexos/"+a.getId()+"/arquivo");
+ }
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\anexo\entity\Anexo.java =====
+
+package com.prefeitura.conecta.anexo.entity;
+import com.prefeitura.conecta.reclamacao.entity.Reclamacao;
+import jakarta.persistence.*;
+import java.time.LocalDateTime;
+/** Fotografia anexada a uma reclamaÃ§Ã£o. O arquivo fica no ArmazenamentoService; aqui sÃ³ os metadados. */
+@Entity @Table(name="anexos")
+public class Anexo {
+ @Id @GeneratedValue(strategy=GenerationType.IDENTITY) private Long id;
+ @ManyToOne(optional=false,fetch=FetchType.LAZY) @JoinColumn(name="reclamacao_id",nullable=false) private Reclamacao reclamacao;
+ /** Nome do arquivo no aparelho do cidadÃ£o (sÃ³ para exibiÃ§Ã£o; nunca usado como caminho). */
+ @Column(nullable=false,length=255) private String nomeOriginal;
+ @Column(nullable=false,length=20) private String tipoConteudo;
+ @Column(nullable=false) private Integer tamanhoBytes;
+ @Column(nullable=false) private Integer largura;
+ @Column(nullable=false) private Integer altura;
+ /** Chave gerada pelo sistema no armazenamento (ex.: 2026/12/uuid.jpg). */
+ @Column(nullable=false,length=100,unique=true) private String chaveArquivo;
+ @Column(nullable=false) private LocalDateTime criadoEm=LocalDateTime.now();
+ protected Anexo(){}
+ public Anexo(Reclamacao r,String nomeOriginal,String tipoConteudo,int tamanhoBytes,int largura,int altura,String chaveArquivo){
+  this.reclamacao=r;this.nomeOriginal=nomeOriginal;this.tipoConteudo=tipoConteudo;this.tamanhoBytes=tamanhoBytes;
+  this.largura=largura;this.altura=altura;this.chaveArquivo=chaveArquivo;
+ }
+ public Long getId(){return id;} public Reclamacao getReclamacao(){return reclamacao;} public String getNomeOriginal(){return nomeOriginal;}
+ public String getTipoConteudo(){return tipoConteudo;} public Integer getTamanhoBytes(){return tamanhoBytes;}
+ public Integer getLargura(){return largura;} public Integer getAltura(){return altura;}
+ public String getChaveArquivo(){return chaveArquivo;} public LocalDateTime getCriadoEm(){return criadoEm;}
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\anexo\imagem\ImagemInvalidaException.java =====
+
+package com.prefeitura.conecta.anexo.imagem;
+
+/** Arquivo recusado (formato, tamanho, resoluÃ§Ã£o ou conteÃºdo invÃ¡lido). Responde 400 via ApiExceptionHandler. */
+public class ImagemInvalidaException extends IllegalArgumentException {
+    public ImagemInvalidaException(String mensagem) { super(mensagem); }
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\anexo\imagem\OrientacaoExif.java =====
+
+package com.prefeitura.conecta.anexo.imagem;
+
+/**
+ * LÃª a orientaÃ§Ã£o (tag EXIF 0x0112) de um JPEG, sem bibliotecas externas.
+ *
+ * Por que importa: o celular grava a foto "deitada" e anota no EXIF como ela deve ser girada.
+ * Como removemos todo o EXIF (que pode conter a localizaÃ§Ã£o GPS do cidadÃ£o), precisamos aplicar a rotaÃ§Ã£o
+ * antes; senÃ£o a foto apareceria de lado.
+ *
+ * Valores: 1 = normal, 2 = espelhada, 3 = 180Â°, 4 = espelhada vertical, 5 = transposta,
+ * 6 = girar 90Â° horÃ¡rio, 7 = transversa, 8 = girar 90Â° anti-horÃ¡rio. Qualquer problema de leitura â†’ 1.
+ */
+public final class OrientacaoExif {
+    private OrientacaoExif() {}
+
+    private static final int TAG_ORIENTACAO = 0x0112;
+
+    public static int ler(byte[] jpeg) {
+        try {
+            return lerOuFalhar(jpeg);
+        } catch (RuntimeException e) {
+            return 1; // EXIF malformado: segue sem rotaÃ§Ã£o
+        }
+    }
+
+    private static int lerOuFalhar(byte[] b) {
+        if (b.length < 4 || (b[0] & 0xFF) != 0xFF || (b[1] & 0xFF) != 0xD8) return 1;
+        int i = 2;
+        while (i + 4 <= b.length) {
+            if ((b[i] & 0xFF) != 0xFF) return 1;
+            int marcador = b[i + 1] & 0xFF;
+            if (marcador == 0xFF) { i++; continue; }              // byte de preenchimento
+            if (marcador == 0xDA || marcador == 0xD9) return 1;   // inÃ­cio dos dados da imagem / fim: sem EXIF
+            int tamanho = u16(b, i + 2, false);
+            if (tamanho < 2) return 1;
+            if (marcador == 0xE1 && tamanho >= 16 && ehExif(b, i + 4)) {
+                return lerTiff(b, i + 10, i + 2 + tamanho);
+            }
+            i += 2 + tamanho;
+        }
+        return 1;
+    }
+
+    private static boolean ehExif(byte[] b, int p) {
+        return p + 6 <= b.length && b[p] == 'E' && b[p + 1] == 'x' && b[p + 2] == 'i' && b[p + 3] == 'f'
+            && b[p + 4] == 0 && b[p + 5] == 0;
+    }
+
+    /** @param tiff inÃ­cio do cabeÃ§alho TIFF; @param fim fim do segmento APP1 */
+    private static int lerTiff(byte[] b, int tiff, int fim) {
+        boolean le;
+        if (b[tiff] == 'I' && b[tiff + 1] == 'I') le = true;
+        else if (b[tiff] == 'M' && b[tiff + 1] == 'M') le = false;
+        else return 1;
+        if (u16(b, tiff + 2, le) != 42) return 1;
+        int ifd0 = tiff + (int) u32(b, tiff + 4, le);
+        if (ifd0 + 2 > fim) return 1;
+        int entradas = u16(b, ifd0, le);
+        for (int k = 0; k < entradas; k++) {
+            int e = ifd0 + 2 + k * 12;
+            if (e + 12 > fim) return 1;
+            if (u16(b, e, le) == TAG_ORIENTACAO) {
+                int valor = u16(b, e + 8, le); // tipo SHORT: valor fica nos 2 primeiros bytes do campo
+                return valor >= 1 && valor <= 8 ? valor : 1;
+            }
+        }
+        return 1;
+    }
+
+    private static int u16(byte[] b, int p, boolean le) {
+        int a = b[p] & 0xFF, c = b[p + 1] & 0xFF;
+        return le ? (c << 8) | a : (a << 8) | c;
+    }
+
+    private static long u32(byte[] b, int p, boolean le) {
+        long v = 0;
+        for (int k = 0; k < 4; k++) {
+            int byteAtual = b[p + (le ? 3 - k : k)] & 0xFF;
+            v = (v << 8) | byteAtual;
+        }
+        return v;
+    }
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\anexo\imagem\ProcessadorImagem.java =====
+
+package com.prefeitura.conecta.anexo.imagem;
+
+import javax.imageio.IIOImage;
+import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
+import javax.imageio.ImageWriteParam;
+import javax.imageio.ImageWriter;
+import javax.imageio.stream.ImageInputStream;
+import javax.imageio.stream.ImageOutputStream;
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.geom.AffineTransform;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.util.Iterator;
+
+/**
+ * Valida e "limpa" as fotos enviadas pelo cidadÃ£o. Usa sÃ³ o JDK (javax.imageio), sem bibliotecas externas.
+ *
+ * Etapas:
+ *  1. Confere o tamanho (atÃ© 5 MB) e o tipo real pelos primeiros bytes (assinatura), nÃ£o pela extensÃ£o.
+ *  2. Confere a resoluÃ§Ã£o ANTES de decodificar (evita "bomba de descompressÃ£o": um PNG pequeno que vira
+ *     gigabytes na memÃ³ria).
+ *  3. Aplica a orientaÃ§Ã£o do EXIF (fotos de celular) e reduz para no mÃ¡ximo 2560 px no maior lado.
+ *  4. Recodifica a imagem. Isso descarta todos os metadados (EXIF com GPS, modelo do aparelho, data)
+ *     e qualquer conteÃºdo escondido no arquivo original.
+ */
+public final class ProcessadorImagem {
+    private ProcessadorImagem() {}
+
+    public static final long TAMANHO_MAXIMO_BYTES = 5L * 1024 * 1024;
+    public static final long PIXELS_MAXIMO = 40_000_000L; // ~40 megapixels
+    public static final int LADO_MAXIMO_SAIDA = 2560;
+    private static final float QUALIDADE_JPEG = 0.85f;
+
+    public enum Formato {
+        JPEG("image/jpeg", "jpg"), PNG("image/png", "png");
+        public final String tipoConteudo;
+        public final String extensao;
+        Formato(String tipoConteudo, String extensao) { this.tipoConteudo = tipoConteudo; this.extensao = extensao; }
+    }
+
+    public record ImagemProcessada(byte[] dados, Formato formato, int largura, int altura) {}
+
+    /** Identifica JPEG/PNG pela assinatura do arquivo. Devolve null para qualquer outro conteÃºdo. */
+    public static Formato detectarFormato(byte[] b) {
+        if (b == null) return null;
+        if (b.length >= 3 && (b[0] & 0xFF) == 0xFF && (b[1] & 0xFF) == 0xD8 && (b[2] & 0xFF) == 0xFF) return Formato.JPEG;
+        byte[] png = {(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+        if (b.length >= png.length) {
+            for (int i = 0; i < png.length; i++) if (b[i] != png[i]) return null;
+            return Formato.PNG;
+        }
+        return null;
+    }
+
+    public static ImagemProcessada processar(byte[] original) {
+        if (original == null || original.length == 0) throw new ImagemInvalidaException("O arquivo estÃ¡ vazio.");
+        if (original.length > TAMANHO_MAXIMO_BYTES) throw new ImagemInvalidaException("A foto tem mais de 5 MB.");
+        Formato formato = detectarFormato(original);
+        if (formato == null) throw new ImagemInvalidaException("Formato nÃ£o aceito. Envie fotos JPG, JPEG ou PNG.");
+
+        int orientacao = formato == Formato.JPEG ? OrientacaoExif.ler(original) : 1;
+        BufferedImage imagem = decodificar(original);
+        imagem = aplicarOrientacao(imagem, orientacao);
+        imagem = reduzirSeNecessario(imagem);
+        byte[] saida = formato == Formato.JPEG ? codificarJpeg(imagem) : codificarPng(imagem);
+        return new ImagemProcessada(saida, formato, imagem.getWidth(), imagem.getHeight());
+    }
+
+    private static BufferedImage decodificar(byte[] dados) {
+        try (ImageInputStream entrada = ImageIO.createImageInputStream(new ByteArrayInputStream(dados))) {
+            Iterator<ImageReader> leitores = ImageIO.getImageReaders(entrada);
+            if (!leitores.hasNext()) throw new ImagemInvalidaException("NÃ£o foi possÃ­vel ler a imagem.");
+            ImageReader leitor = leitores.next();
+            try {
+                leitor.setInput(entrada, true, true); // ignora metadados na leitura
+                long pixels = (long) leitor.getWidth(0) * leitor.getHeight(0);
+                if (pixels > PIXELS_MAXIMO) throw new ImagemInvalidaException("A resoluÃ§Ã£o da foto Ã© grande demais.");
+                BufferedImage imagem = leitor.read(0);
+                if (imagem == null) throw new ImagemInvalidaException("NÃ£o foi possÃ­vel ler a imagem.");
+                return imagem;
+            } finally {
+                leitor.dispose();
+            }
+        } catch (IOException | RuntimeException e) {
+            if (e instanceof ImagemInvalidaException iie) throw iie;
+            // Inclui arquivos corrompidos e JPEG em CMYK (nÃ£o suportado pelo javax.imageio).
+            throw new ImagemInvalidaException("NÃ£o foi possÃ­vel ler a imagem. Verifique se o arquivo nÃ£o estÃ¡ corrompido.");
+        }
+    }
+
+    /** Aplica a orientaÃ§Ã£o EXIF (1 a 8). Exposto para testes. */
+    public static BufferedImage aplicarOrientacao(BufferedImage img, int orientacao) {
+        if (orientacao < 2 || orientacao > 8) return img;
+        int w = img.getWidth(), h = img.getHeight();
+        boolean troca = orientacao >= 5; // 5 a 8 trocam largura e altura
+        // AffineTransform(m00, m10, m01, m11, m02, m12):  x' = m00*x + m01*y + m02 ;  y' = m10*x + m11*y + m12
+        AffineTransform t = switch (orientacao) {
+            case 2 -> new AffineTransform(-1, 0, 0, 1, w, 0);   // espelha na horizontal
+            case 3 -> new AffineTransform(-1, 0, 0, -1, w, h);  // 180Â°
+            case 4 -> new AffineTransform(1, 0, 0, -1, 0, h);   // espelha na vertical
+            case 5 -> new AffineTransform(0, 1, 1, 0, 0, 0);    // transposta
+            case 6 -> new AffineTransform(0, 1, -1, 0, h, 0);   // 90Â° horÃ¡rio
+            case 7 -> new AffineTransform(0, -1, -1, 0, h, w);  // transversa
+            default -> new AffineTransform(0, -1, 1, 0, 0, w);  // 8: 90Â° anti-horÃ¡rio
+        };
+        BufferedImage destino = new BufferedImage(troca ? h : w, troca ? w : h, tipoPadrao(img));
+        Graphics2D g = destino.createGraphics();
+        try {
+            g.drawImage(img, t, null);
+        } finally {
+            g.dispose();
+        }
+        return destino;
+    }
+
+    private static BufferedImage reduzirSeNecessario(BufferedImage img) {
+        int w = img.getWidth(), h = img.getHeight(), maior = Math.max(w, h);
+        if (maior <= LADO_MAXIMO_SAIDA) return img;
+        double escala = (double) LADO_MAXIMO_SAIDA / maior;
+        int nw = Math.max(1, (int) Math.round(w * escala)), nh = Math.max(1, (int) Math.round(h * escala));
+        BufferedImage destino = new BufferedImage(nw, nh, tipoPadrao(img));
+        Graphics2D g = destino.createGraphics();
+        try {
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+            g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
+            g.drawImage(img, 0, 0, nw, nh, null);
+        } finally {
+            g.dispose();
+        }
+        return destino;
+    }
+
+    private static int tipoPadrao(BufferedImage img) {
+        return img.getColorModel().hasAlpha() ? BufferedImage.TYPE_INT_ARGB : BufferedImage.TYPE_INT_RGB;
+    }
+
+    private static byte[] codificarJpeg(BufferedImage img) {
+        // JPEG nÃ£o tem transparÃªncia: desenha sobre fundo branco em RGB.
+        BufferedImage rgb = img;
+        if (img.getType() != BufferedImage.TYPE_INT_RGB) {
+            rgb = new BufferedImage(img.getWidth(), img.getHeight(), BufferedImage.TYPE_INT_RGB);
+            Graphics2D g = rgb.createGraphics();
+            try {
+                g.setColor(Color.WHITE);
+                g.fillRect(0, 0, img.getWidth(), img.getHeight());
+                g.drawImage(img, 0, 0, null);
+            } finally {
+                g.dispose();
+            }
+        }
+        ImageWriter escritor = ImageIO.getImageWritersByFormatName("jpeg").next();
+        ByteArrayOutputStream saida = new ByteArrayOutputStream();
+        try (ImageOutputStream out = ImageIO.createImageOutputStream(saida)) {
+            escritor.setOutput(out);
+            ImageWriteParam param = escritor.getDefaultWriteParam();
+            param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
+            param.setCompressionQuality(QUALIDADE_JPEG);
+            escritor.write(null, new IIOImage(rgb, null, null), param); // sem metadados
+        } catch (IOException e) {
+            throw new IllegalStateException("Falha ao gravar JPEG", e);
+        } finally {
+            escritor.dispose();
+        }
+        return saida.toByteArray();
+    }
+
+    private static byte[] codificarPng(BufferedImage img) {
+        BufferedImage normal = img;
+        int tipo = tipoPadrao(img);
+        if (img.getType() != tipo) {
+            normal = new BufferedImage(img.getWidth(), img.getHeight(), tipo);
+            Graphics2D g = normal.createGraphics();
+            try { g.drawImage(img, 0, 0, null); } finally { g.dispose(); }
+        }
+        ByteArrayOutputStream saida = new ByteArrayOutputStream();
+        try {
+            ImageIO.write(normal, "png", saida); // grava sÃ³ os blocos essenciais, sem textos/metadados
+        } catch (IOException e) {
+            throw new IllegalStateException("Falha ao gravar PNG", e);
+        }
+        return saida.toByteArray();
+    }
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\anexo\repository\AnexoRepository.java =====
+
+package com.prefeitura.conecta.anexo.repository;
+import com.prefeitura.conecta.anexo.entity.Anexo;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+import java.util.List;
+import java.util.Optional;
+public interface AnexoRepository extends JpaRepository<Anexo,Long> {
+ long countByReclamacaoId(Long reclamacaoId);
+ List<Anexo> findByReclamacaoIdOrderByIdAsc(Long reclamacaoId);
+ /** Anexo com a reclamaÃ§Ã£o e o dono carregados (para checar a posse antes de entregar o arquivo). */
+ @Query("select a from Anexo a join fetch a.reclamacao r join fetch r.usuario where a.id = :id")
+ Optional<Anexo> buscarComDono(@Param("id") Long id);
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\anexo\service\AnexoService.java =====
+
+package com.prefeitura.conecta.anexo.service;
+import com.prefeitura.conecta.anexo.dto.AnexoResponse;
+import com.prefeitura.conecta.anexo.entity.Anexo;
+import com.prefeitura.conecta.anexo.imagem.ImagemInvalidaException;
+import com.prefeitura.conecta.anexo.imagem.ProcessadorImagem;
+import com.prefeitura.conecta.anexo.repository.AnexoRepository;
+import com.prefeitura.conecta.reclamacao.entity.Reclamacao;
+import com.prefeitura.conecta.reclamacao.repository.ReclamacaoRepository;
+import com.prefeitura.conecta.shared.armazenamento.ArmazenamentoService;
+import com.prefeitura.conecta.shared.security.UsuarioAutenticado;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.web.multipart.MultipartFile;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.NoSuchElementException;
+/**
+ * Fotos das ocorrÃªncias. Regras: sÃ³ o dono da reclamaÃ§Ã£o (ou ADMIN) envia e vÃª; no mÃ¡ximo 5 fotos por reclamaÃ§Ã£o;
+ * JPG/JPEG/PNG de atÃ© 5 MB (validados pelo conteÃºdo em ProcessadorImagem). Se uma foto do envio for invÃ¡lida,
+ * nenhuma Ã© gravada (tudo ou nada).
+ */
+@Service
+public class AnexoService {
+ public static final int MAXIMO_POR_RECLAMACAO=5;
+ private static final List<String> EXTENSOES_ACEITAS=List.of("jpg","jpeg","png");
+
+ private final AnexoRepository anexos; private final ReclamacaoRepository reclamacoes; private final ArmazenamentoService armazenamento;
+ public AnexoService(AnexoRepository a,ReclamacaoRepository r,ArmazenamentoService s){anexos=a;reclamacoes=r;armazenamento=s;}
+
+ public record ArquivoAnexo(byte[] dados,String tipoConteudo,String nomeOriginal) {}
+ private record FotoPreparada(String nomeOriginal,ProcessadorImagem.ImagemProcessada imagem) {}
+
+ @Transactional
+ public List<AnexoResponse> enviar(Long reclamacaoId,List<MultipartFile> arquivos,UsuarioAutenticado solicitante){
+  Reclamacao reclamacao=buscarReclamacaoDoSolicitante(reclamacaoId,solicitante);
+  List<MultipartFile> validos=arquivos==null?List.of():arquivos.stream().filter(f->f!=null&&!f.isEmpty()).toList();
+  if(validos.isEmpty()) throw new IllegalArgumentException("Selecione ao menos uma foto.");
+  long existentes=anexos.countByReclamacaoId(reclamacaoId);
+  if(existentes+validos.size()>MAXIMO_POR_RECLAMACAO){
+   long restantes=Math.max(0,MAXIMO_POR_RECLAMACAO-existentes);
+   throw new IllegalArgumentException("Cada reclamaÃ§Ã£o pode ter no mÃ¡ximo "+MAXIMO_POR_RECLAMACAO+" fotos."
+    +(restantes>0?" VocÃª ainda pode enviar "+restantes+".":" Esta reclamaÃ§Ã£o jÃ¡ atingiu o limite."));
+  }
+
+  // 1) Valida e processa TODAS antes de gravar qualquer uma.
+  List<FotoPreparada> preparadas=new ArrayList<>();
+  for(MultipartFile f:validos){
+   String nome=nomeSeguro(f.getOriginalFilename());
+   String ext=extensao(nome);
+   if(!EXTENSOES_ACEITAS.contains(ext)) throw new ImagemInvalidaException(nome+": formato nÃ£o aceito. Envie fotos JPG, JPEG ou PNG.");
+   try{
+    preparadas.add(new FotoPreparada(nome,ProcessadorImagem.processar(f.getBytes())));
+   }catch(ImagemInvalidaException e){
+    throw new ImagemInvalidaException(nome+": "+e.getMessage());
+   }catch(IOException e){
+    throw new UncheckedIOException("Falha ao ler o arquivo enviado.",e);
+   }
+  }
+
+  // 2) Grava arquivos + registros. Se algo falhar (aqui ou no commit), apaga os arquivos jÃ¡ gravados.
+  List<String> gravados=new ArrayList<>();
+  if(TransactionSynchronizationManager.isSynchronizationActive()){
+   TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization(){
+    @Override public void afterCompletion(int status){ if(status!=STATUS_COMMITTED) gravados.forEach(armazenamento::excluir); }
+   });
+  }
+  List<AnexoResponse> resposta=new ArrayList<>();
+  try{
+   for(FotoPreparada p:preparadas){
+    var img=p.imagem();
+    String chave=armazenamento.salvar(img.dados(),img.formato().extensao);
+    gravados.add(chave);
+    Anexo a=anexos.save(new Anexo(reclamacao,p.nomeOriginal(),img.formato().tipoConteudo,img.dados().length,img.largura(),img.altura(),chave));
+    resposta.add(AnexoResponse.from(a,reclamacaoId));
+   }
+  }catch(RuntimeException e){
+   if(!TransactionSynchronizationManager.isSynchronizationActive()) gravados.forEach(armazenamento::excluir);
+   throw e;
+  }
+  return resposta;
+ }
+
+ @Transactional(readOnly=true)
+ public List<AnexoResponse> listar(Long reclamacaoId,UsuarioAutenticado solicitante){
+  buscarReclamacaoDoSolicitante(reclamacaoId,solicitante);
+  return anexos.findByReclamacaoIdOrderByIdAsc(reclamacaoId).stream().map(a->AnexoResponse.from(a,reclamacaoId)).toList();
+ }
+
+ @Transactional(readOnly=true)
+ public ArquivoAnexo baixar(Long anexoId,UsuarioAutenticado solicitante){
+  Anexo a=anexos.buscarComDono(anexoId)
+   .filter(x->solicitante.admin()||x.getReclamacao().getUsuario().getId().equals(solicitante.id()))
+   .orElseThrow(()->new NoSuchElementException("Foto nÃ£o encontrada."));
+  return new ArquivoAnexo(armazenamento.ler(a.getChaveArquivo()),a.getTipoConteudo(),a.getNomeOriginal());
+ }
+
+ /** ReclamaÃ§Ã£o de outro cidadÃ£o responde 404 (nÃ£o revela que existe), como nos protocolos. */
+ private Reclamacao buscarReclamacaoDoSolicitante(Long id,UsuarioAutenticado s){
+  return reclamacoes.findById(id)
+   .filter(r->s.admin()||r.getUsuario().getId().equals(s.id()))
+   .orElseThrow(()->new NoSuchElementException("ReclamaÃ§Ã£o nÃ£o encontrada."));
+ }
+
+ /** MantÃ©m sÃ³ o nome (sem pastas), sem caracteres de controle, com atÃ© 255 caracteres. */
+ static String nomeSeguro(String original){
+  String n=original==null?"":original.replace('\\','/');
+  n=n.substring(n.lastIndexOf('/')+1).replaceAll("[\\p{Cntrl}]","").trim();
+  if(n.isEmpty()) n="foto";
+  return n.length()<=255?n:n.substring(n.length()-255);
+ }
+ private static String extensao(String nome){
+  int p=nome.lastIndexOf('.');
+  return p<0?"":nome.substring(p+1).toLowerCase(Locale.ROOT);
+ }
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\auth\controller\AuthController.java =====
+
+package com.prefeitura.conecta.auth.controller;
+import com.prefeitura.conecta.auth.dto.*;
+import com.prefeitura.conecta.auth.service.AuthService;
+import com.prefeitura.conecta.shared.security.UsuarioAutenticado;
+import jakarta.validation.Valid;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.web.bind.annotation.*;
+@RestController @RequestMapping("/api/auth")
+public class AuthController {
+ private final AuthService service;
+ public AuthController(AuthService service){this.service=service;}
+ /** PÃºblico: troca CPF/e-mail + senha por um JWT. */
+ @PostMapping("/login") public LoginResponse login(@Valid @RequestBody LoginRequest req){return service.login(req);}
+ /** Autenticado: dados do cidadÃ£o dono do token. */
+ @GetMapping("/me") public UsuarioResponse me(@AuthenticationPrincipal Jwt jwt){return service.me(UsuarioAutenticado.from(jwt).id());}
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\auth\controller\UsuarioController.java =====
+
+package com.prefeitura.conecta.auth.controller;
+import com.prefeitura.conecta.auth.dto.*;
+import com.prefeitura.conecta.auth.service.UsuarioService;
+import com.prefeitura.conecta.shared.security.UsuarioAutenticado;
+import jakarta.validation.Valid;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.web.bind.annotation.*;
+import java.util.List;
+@RestController @RequestMapping("/api/usuarios")
+public class UsuarioController {
+ private final UsuarioService service;
+ public UsuarioController(UsuarioService service){this.service=service;}
+ /** PÃºblico: cadastro do cidadÃ£o. */
+ @PostMapping @ResponseStatus(HttpStatus.CREATED) public UsuarioResponse criar(@Valid @RequestBody UsuarioRequest r){return service.criar(r);}
+ /** Somente ADMIN (ver SecurityConfig). */
+ @GetMapping public List<UsuarioResponse> listar(){return service.listar();}
+ /** Autenticado: o prÃ³prio cidadÃ£o (ou ADMIN). */
+ @GetMapping("/{id}") public UsuarioResponse buscar(@PathVariable Long id,@AuthenticationPrincipal Jwt jwt){return service.buscar(id,UsuarioAutenticado.from(jwt));}
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\auth\dto\LoginRequest.java =====
+
+package com.prefeitura.conecta.auth.dto;
+import jakarta.validation.constraints.NotBlank;
+/** Login com CPF (11 dÃ­gitos) ou e-mail. */
+public record LoginRequest(@NotBlank(message="Informe o CPF ou e-mail.") String login,
+                           @NotBlank(message="Informe a senha.") String senha) {
+ @Override public String toString(){return "LoginRequest[login="+login+", senha=***]";}
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\auth\dto\LoginResponse.java =====
+
+package com.prefeitura.conecta.auth.dto;
+import java.time.Instant;
+public record LoginResponse(String token,String tipo,Instant expiraEm,UsuarioResponse usuario) {}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\auth\dto\UsuarioRequest.java =====
+
+package com.prefeitura.conecta.auth.dto;
+import jakarta.validation.constraints.*;
+import org.hibernate.validator.constraints.br.CPF;
+/** Dados de cadastro do cidadÃ£o. A senha Ã© recebida apenas para gerar o hash BCrypt. */
+public record UsuarioRequest(
+ @NotBlank(message="Informe o nome.") @Size(max=150,message="O nome deve ter no mÃ¡ximo 150 caracteres.") String nome,
+ @NotBlank(message="Informe o e-mail.") @Email(message="E-mail invÃ¡lido.") @Size(max=180,message="O e-mail deve ter no mÃ¡ximo 180 caracteres.") String email,
+ @NotBlank(message="Informe o CPF.") @Pattern(regexp="[0-9]{11}",message="CPF deve conter 11 nÃºmeros") @CPF(message="CPF invÃ¡lido.") String cpf,
+ @Size(max=250,message="O endereÃ§o deve ter no mÃ¡ximo 250 caracteres.") String endereco,
+ // BCrypt considera no mÃ¡ximo 72 bytes; limitamos a 72 caracteres.
+ @NotBlank(message="Informe a senha.") @Size(min=8,max=72,message="A senha deve ter entre 8 e 72 caracteres.") String senha) {
+ @Override public String toString(){return "UsuarioRequest[nome="+nome+", email="+email+", senha=***]";}
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\auth\dto\UsuarioResponse.java =====
+
+package com.prefeitura.conecta.auth.dto;
+import com.prefeitura.conecta.auth.entity.Usuario;
+public record UsuarioResponse(Long id,String nome,String email,String cpf,String endereco,String tipoUsuario) {
+ public static UsuarioResponse from(Usuario u){return new UsuarioResponse(u.getId(),u.getNome(),u.getEmail(),u.getCpf(),u.getEndereco(),u.getTipoUsuario());}
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\auth\entity\Usuario.java =====
+
+package com.prefeitura.conecta.auth.entity;
+import jakarta.persistence.*;
+import java.time.LocalDateTime;
+@Entity @Table(name="usuarios")
+public class Usuario {
+ public static final String TIPO_CIDADAO="CIDADAO";
+ public static final String TIPO_ADMIN="ADMIN";
+
+ @Id @GeneratedValue(strategy=GenerationType.IDENTITY) private Long id;
+ @Column(nullable=false,length=150) private String nome;
+ @Column(nullable=false,length=180,unique=true) private String email;
+ @Column(nullable=false,length=11,unique=true) private String cpf;
+ @Column(length=250) private String endereco;
+ @Column(nullable=false,length=20) private String tipoUsuario=TIPO_CIDADAO;
+ /** Hash BCrypt da senha. Nunca armazena a senha em texto puro. Nulo apenas para cadastros anteriores Ã  autenticaÃ§Ã£o. */
+ @Column(name="senha_hash",length=100) private String senhaHash;
+ @Column(nullable=false) private LocalDateTime criadoEm=LocalDateTime.now();
+ protected Usuario() {}
+ public Usuario(String nome,String email,String cpf,String endereco,String senhaHash) {
+  this.nome=nome;this.email=email;this.cpf=cpf;this.endereco=endereco;this.senhaHash=senhaHash;
+ }
+ public Long getId(){return id;} public String getNome(){return nome;} public String getEmail(){return email;}
+ public String getCpf(){return cpf;} public String getEndereco(){return endereco;} public String getTipoUsuario(){return tipoUsuario;}
+ public String getSenhaHash(){return senhaHash;}
+ public LocalDateTime getCriadoEm(){return criadoEm;}
+ public boolean isAdmin(){return TIPO_ADMIN.equals(tipoUsuario);}
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\auth\repository\UsuarioRepository.java =====
+
+package com.prefeitura.conecta.auth.repository;
+import com.prefeitura.conecta.auth.entity.Usuario;
+import org.springframework.data.jpa.repository.JpaRepository;
+import java.util.Optional;
+public interface UsuarioRepository extends JpaRepository<Usuario,Long> {
+ boolean existsByEmailIgnoreCase(String email); boolean existsByCpf(String cpf);
+ Optional<Usuario> findByCpf(String cpf);
+ Optional<Usuario> findByEmailIgnoreCase(String email);
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\auth\service\AuthService.java =====
+
+package com.prefeitura.conecta.auth.service;
+import com.prefeitura.conecta.auth.dto.*;
+import com.prefeitura.conecta.auth.entity.Usuario;
+import com.prefeitura.conecta.auth.repository.UsuarioRepository;
+import com.prefeitura.conecta.shared.exception.CredenciaisInvalidasException;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import java.util.Locale;
+import java.util.Optional;
+@Service
+public class AuthService {
+ private final UsuarioRepository usuarios; private final PasswordEncoder passwordEncoder; private final TokenService tokens;
+ /** Hash usado quando o login nÃ£o existe, para que o tempo de resposta nÃ£o revele quais CPFs/e-mails estÃ£o cadastrados. */
+ private final String hashFicticio;
+ public AuthService(UsuarioRepository u,PasswordEncoder p,TokenService t){usuarios=u;passwordEncoder=p;tokens=t;hashFicticio=p.encode("senha-inexistente-para-comparacao");}
+
+ @Transactional(readOnly=true)
+ public LoginResponse login(LoginRequest req){
+  Optional<Usuario> encontrado=buscarPorLogin(req.login());
+  String hash=encontrado.map(Usuario::getSenhaHash).orElse(null);
+  boolean senhaOk=passwordEncoder.matches(req.senha(),hash!=null?hash:hashFicticio);
+  if(encontrado.isEmpty()||hash==null||!senhaOk) throw new CredenciaisInvalidasException();
+  Usuario u=encontrado.get();
+  var token=tokens.emitir(u);
+  return new LoginResponse(token.valor(),"Bearer",token.expiraEm(),UsuarioResponse.from(u));
+ }
+
+ @Transactional(readOnly=true)
+ public UsuarioResponse me(Long usuarioId){
+  return UsuarioResponse.from(usuarios.findById(usuarioId).orElseThrow(()->new java.util.NoSuchElementException("CidadÃ£o nÃ£o encontrado.")));
+ }
+
+ private Optional<Usuario> buscarPorLogin(String login){
+  String l=login.trim();
+  String digitos=l.replaceAll("[.\\-\\s]","");
+  if(digitos.matches("[0-9]{11}")) return usuarios.findByCpf(digitos);
+  return usuarios.findByEmailIgnoreCase(l.toLowerCase(Locale.ROOT));
+ }
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\auth\service\TokenService.java =====
+
+package com.prefeitura.conecta.auth.service;
+import com.prefeitura.conecta.auth.entity.Usuario;
+import com.prefeitura.conecta.shared.security.UsuarioAutenticado;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
+import org.springframework.security.oauth2.jwt.*;
+import org.springframework.stereotype.Service;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+/** Emite o JWT de acesso do cidadÃ£o. Assinatura HS256 com o segredo app.jwt.secret. */
+@Service
+public class TokenService {
+ public static final String ISSUER="prefeitura-conecta";
+ private final JwtEncoder encoder; private final long expiracaoMinutos;
+ public TokenService(JwtEncoder encoder,@Value("${app.jwt.expiracao-minutos:60}") long expiracaoMinutos){this.encoder=encoder;this.expiracaoMinutos=expiracaoMinutos;}
+ public record TokenEmitido(String valor,Instant expiraEm) {}
+ public TokenEmitido emitir(Usuario u){
+  Instant agora=Instant.now(); Instant exp=agora.plus(expiracaoMinutos,ChronoUnit.MINUTES);
+  // Apenas id e papel no token: o JWT Ã© legÃ­vel por qualquer um (sÃ³ Ã© assinado, nÃ£o criptografado). NÃ£o colocar CPF/e-mail.
+  var claims=JwtClaimsSet.builder().issuer(ISSUER).issuedAt(agora).expiresAt(exp)
+   .subject(String.valueOf(u.getId())).claim(UsuarioAutenticado.CLAIM_PAPEL,u.getTipoUsuario()).build();
+  var header=JwsHeader.with(MacAlgorithm.HS256).build();
+  return new TokenEmitido(encoder.encode(JwtEncoderParameters.from(header,claims)).getTokenValue(),exp);
+ }
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\auth\service\UsuarioService.java =====
+
+package com.prefeitura.conecta.auth.service;
+import com.prefeitura.conecta.auth.dto.*;
+import com.prefeitura.conecta.auth.entity.Usuario;
+import com.prefeitura.conecta.auth.repository.UsuarioRepository;
+import com.prefeitura.conecta.shared.exception.ConflitoException;
+import com.prefeitura.conecta.shared.security.UsuarioAutenticado;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import java.util.List;
+import java.util.Locale;
+@Service
+public class UsuarioService {
+ private final UsuarioRepository repo;
+ private final PasswordEncoder passwordEncoder;
+ public UsuarioService(UsuarioRepository repo,PasswordEncoder passwordEncoder){this.repo=repo;this.passwordEncoder=passwordEncoder;}
+
+ @Transactional public UsuarioResponse criar(UsuarioRequest r){
+  String email=r.email().trim().toLowerCase(Locale.ROOT);
+  if(repo.existsByCpf(r.cpf())) throw new ConflitoException("CPF jÃ¡ cadastrado.");
+  if(repo.existsByEmailIgnoreCase(email)) throw new ConflitoException("E-mail jÃ¡ cadastrado.");
+  String endereco=r.endereco()==null||r.endereco().isBlank()?null:r.endereco().trim();
+  var usuario=new Usuario(r.nome().trim(),email,r.cpf(),endereco,passwordEncoder.encode(r.senha()));
+  return UsuarioResponse.from(repo.save(usuario));
+ }
+
+ /** Restrito a ADMIN pela SecurityConfig: expÃµe dados pessoais de todos os cidadÃ£os. */
+ public List<UsuarioResponse> listar(){return repo.findAll().stream().map(UsuarioResponse::from).toList();}
+
+ /** O cidadÃ£o sÃ³ consulta o prÃ³prio cadastro; ADMIN consulta qualquer um. */
+ public UsuarioResponse buscar(Long id,UsuarioAutenticado solicitante){
+  if(!solicitante.admin() && !solicitante.id().equals(id)) throw new AccessDeniedException("VocÃª nÃ£o tem permissÃ£o para consultar este cadastro.");
+  return UsuarioResponse.from(repo.findById(id).orElseThrow(()->new java.util.NoSuchElementException("CidadÃ£o nÃ£o encontrado.")));
+ }
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\catalogo\controller\CatalogoController.java =====
+
+package com.prefeitura.conecta.catalogo.controller;
+import com.prefeitura.conecta.catalogo.dto.CategoriaResponse;
+import com.prefeitura.conecta.catalogo.repository.CategoriaProblemaRepository;
+import org.springframework.web.bind.annotation.*;
+import java.util.List;
+@RestController @RequestMapping("/api/catalogo")
+public class CatalogoController {
+ private final CategoriaProblemaRepository repo;
+ public CatalogoController(CategoriaProblemaRepository repo){this.repo=repo;}
+ @GetMapping("/categorias") public List<CategoriaResponse> categorias(){return repo.findByAtivoTrueOrderByNomeAreaAscNomeTipoAsc().stream().map(CategoriaResponse::from).toList();}
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\catalogo\dto\CategoriaResponse.java =====
+
+package com.prefeitura.conecta.catalogo.dto;
+import com.prefeitura.conecta.catalogo.entity.CategoriaProblema;
+public record CategoriaResponse(Long id,String codigoArea,String nomeArea,String codigoTipo,String nomeTipo) {
+ public static CategoriaResponse from(CategoriaProblema c){return new CategoriaResponse(c.getId(),c.getCodigoArea(),c.getNomeArea(),c.getCodigoTipo(),c.getNomeTipo());}
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\catalogo\entity\CategoriaProblema.java =====
+
+package com.prefeitura.conecta.catalogo.entity;
+import jakarta.persistence.*;
+@Entity @Table(name="categorias_problema")
+public class CategoriaProblema {
+ @Id private Long id;
+ @Column(name="codigo_area",nullable=false,length=50) private String codigoArea;
+ @Column(name="nome_area",nullable=false,length=100) private String nomeArea;
+ @Column(name="codigo_tipo",nullable=false,length=70) private String codigoTipo;
+ @Column(name="nome_tipo",nullable=false,length=120) private String nomeTipo;
+ @Column(nullable=false) private boolean ativo=true;
+ protected CategoriaProblema(){}
+ public Long getId(){return id;} public String getCodigoArea(){return codigoArea;} public String getNomeArea(){return nomeArea;}
+ public String getCodigoTipo(){return codigoTipo;} public String getNomeTipo(){return nomeTipo;} public boolean isAtivo(){return ativo;}
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\catalogo\repository\CategoriaProblemaRepository.java =====
+
+package com.prefeitura.conecta.catalogo.repository;
+import com.prefeitura.conecta.catalogo.entity.CategoriaProblema;
+import org.springframework.data.jpa.repository.JpaRepository;
+import java.util.List;
+public interface CategoriaProblemaRepository extends JpaRepository<CategoriaProblema,Long> {
+ List<CategoriaProblema> findByAtivoTrueOrderByNomeAreaAscNomeTipoAsc();
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\config\ArmazenamentoConfig.java =====
+
+package com.prefeitura.conecta.config;
+import com.prefeitura.conecta.shared.armazenamento.ArmazenamentoLocal;
+import com.prefeitura.conecta.shared.armazenamento.ArmazenamentoService;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import java.nio.file.Path;
+/**
+ * Escolhe onde as fotos sÃ£o guardadas. MVP: pasta local (UPLOADS_DIR).
+ * Para usar MinIO/S3 no futuro, crie outra implementaÃ§Ã£o de ArmazenamentoService e devolva-a aqui.
+ */
+@Configuration
+public class ArmazenamentoConfig {
+ @Bean ArmazenamentoService armazenamentoService(@Value("${app.uploads.dir}") String pasta){
+  return new ArmazenamentoLocal(Path.of(pasta));
+ }
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\config\CorsConfig.java =====
+
+package com.prefeitura.conecta.config;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.web.cors.CorsConfiguration;
+import org.springframework.web.cors.CorsConfigurationSource;
+import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
+import java.util.Arrays;
+import java.util.List;
+/**
+ * CORS integrado ao Spring Security (o antigo WebMvcConfigurer nÃ£o Ã© aplicado antes dos filtros de seguranÃ§a,
+ * o que faria o preflight OPTIONS com header Authorization ser bloqueado com 401).
+ * Origens configurÃ¡veis por app.cors.allowed-origins (padrÃ£o: localhost:5173 e localhost:3000, como antes).
+ */
+@Configuration
+public class CorsConfig {
+ @Bean
+ CorsConfigurationSource corsConfigurationSource(@Value("${app.cors.allowed-origins}") String origens) {
+  var config=new CorsConfiguration();
+  config.setAllowedOrigins(Arrays.stream(origens.split(",")).map(String::trim).filter(s->!s.isEmpty()).toList());
+  config.setAllowedMethods(List.of("GET","POST","PUT","PATCH","DELETE","OPTIONS"));
+  config.setAllowedHeaders(List.of("Authorization","Content-Type"));
+  config.setMaxAge(3600L);
+  var source=new UrlBasedCorsConfigurationSource();
+  source.registerCorsConfiguration("/api/**",config);
+  return source;
+ }
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\config\JwtConfig.java =====
+
+package com.prefeitura.conecta.config;
+import com.nimbusds.jose.jwk.source.ImmutableSecret;
+import com.prefeitura.conecta.auth.service.TokenService;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
+import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
+import org.springframework.security.oauth2.jwt.*;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.SecretKeySpec;
+import java.nio.charset.StandardCharsets;
+/** Chave HS256 e encoder/decoder de JWT. O segredo vem de JWT_SECRET e nunca Ã© versionado. */
+@Configuration
+public class JwtConfig {
+ private final SecretKey chave;
+ public JwtConfig(@Value("${app.jwt.secret:}") String segredo){
+  if(segredo==null||segredo.getBytes(StandardCharsets.UTF_8).length<32)
+   throw new IllegalStateException("Defina JWT_SECRET com pelo menos 32 caracteres (ex.: openssl rand -base64 48). Veja .env.example.");
+  this.chave=new SecretKeySpec(segredo.getBytes(StandardCharsets.UTF_8),"HmacSHA256");
+ }
+ @Bean JwtEncoder jwtEncoder(){return new NimbusJwtEncoder(new ImmutableSecret<>(chave));}
+ @Bean JwtDecoder jwtDecoder(){
+  NimbusJwtDecoder decoder=NimbusJwtDecoder.withSecretKey(chave).macAlgorithm(MacAlgorithm.HS256).build();
+  // Valida expiraÃ§Ã£o (padrÃ£o) e emissor.
+  decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(JwtValidators.createDefaultWithIssuer(TokenService.ISSUER)));
+  return decoder;
+ }
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\config\SecurityConfig.java =====
+
+package com.prefeitura.conecta.config;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.prefeitura.conecta.shared.security.UsuarioAutenticado;
+import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
+import org.springframework.security.config.Customizer;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
+import org.springframework.security.web.SecurityFilterChain;
+import java.io.IOException;
+import java.util.List;
+import java.util.Map;
+/**
+ * Regras de acesso da API.
+ * PÃºblico: cadastro, login e catÃ¡logo. Todo o resto exige "Authorization: Bearer <jwt>".
+ * A posse de protocolos Ã© verificada na camada de serviÃ§o (ProtocoloService), com base no usuÃ¡rio do token.
+ */
+@Configuration
+public class SecurityConfig {
+ @Bean PasswordEncoder passwordEncoder(){return new BCryptPasswordEncoder();}
+
+ @Bean
+ SecurityFilterChain filterChain(HttpSecurity http,ObjectMapper mapper) throws Exception {
+  http
+   .csrf(csrf->csrf.disable()) // API stateless com token no header (sem cookies de sessÃ£o) â†’ CSRF nÃ£o se aplica
+   .cors(Customizer.withDefaults())
+   .sessionManagement(s->s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+   .authorizeHttpRequests(auth->auth
+    .requestMatchers(HttpMethod.OPTIONS,"/**").permitAll()
+    .requestMatchers(HttpMethod.POST,"/api/usuarios","/api/auth/login").permitAll()
+    .requestMatchers(HttpMethod.GET,"/api/catalogo/**").permitAll()
+    .requestMatchers("/api/admin/**").hasRole("ADMIN")
+    .requestMatchers(HttpMethod.GET,"/api/usuarios").hasRole("ADMIN")
+    .requestMatchers("/error").permitAll()
+    .anyRequest().authenticated())
+   .oauth2ResourceServer(o->o
+    .jwt(j->j.jwtAuthenticationConverter(conversorDePapel()))
+    .authenticationEntryPoint((req,res,ex)->escreverErro(res,mapper,HttpServletResponse.SC_UNAUTHORIZED,"FaÃ§a login para continuar."))
+    .accessDeniedHandler((req,res,ex)->escreverErro(res,mapper,HttpServletResponse.SC_FORBIDDEN,"VocÃª nÃ£o tem permissÃ£o para acessar este recurso.")))
+   .exceptionHandling(e->e
+    .authenticationEntryPoint((req,res,ex)->escreverErro(res,mapper,HttpServletResponse.SC_UNAUTHORIZED,"FaÃ§a login para continuar."))
+    .accessDeniedHandler((req,res,ex)->escreverErro(res,mapper,HttpServletResponse.SC_FORBIDDEN,"VocÃª nÃ£o tem permissÃ£o para acessar este recurso.")));
+  return http.build();
+ }
+
+ /** Converte a claim "papel" (CIDADAO/ADMIN) em ROLE_CIDADAO/ROLE_ADMIN. */
+ private JwtAuthenticationConverter conversorDePapel(){
+  var conv=new JwtAuthenticationConverter();
+  conv.setJwtGrantedAuthoritiesConverter(jwt->{
+   String papel=jwt.getClaimAsString(UsuarioAutenticado.CLAIM_PAPEL);
+   return papel==null?List.of():List.of(new SimpleGrantedAuthority("ROLE_"+papel));
+  });
+  return conv;
+ }
+
+ private static void escreverErro(HttpServletResponse res,ObjectMapper mapper,int status,String msg) throws IOException {
+  res.setStatus(status);
+  res.setContentType(MediaType.APPLICATION_JSON_VALUE);
+  res.setCharacterEncoding("UTF-8");
+  mapper.writeValue(res.getOutputStream(),Map.of("erro",msg));
+ }
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\protocolo\controller\ProtocoloController.java =====
+
+package com.prefeitura.conecta.protocolo.controller;
+import com.prefeitura.conecta.protocolo.dto.ProtocoloResponse;
+import com.prefeitura.conecta.protocolo.service.ProtocoloService;
+import com.prefeitura.conecta.shared.security.UsuarioAutenticado;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.web.bind.annotation.*;
+import java.util.List;
+/** Todos os endpoints exigem JWT. Somente leitura: o cidadÃ£o nÃ£o altera status. */
+@RestController @RequestMapping("/api/protocolos")
+public class ProtocoloController {
+ private final ProtocoloService service;
+ public ProtocoloController(ProtocoloService service){this.service=service;}
+ /** Atalho recomendado para a aba "Meus protocolos": usa o cidadÃ£o do token. */
+ @GetMapping("/meus") public List<ProtocoloResponse> meus(@AuthenticationPrincipal Jwt jwt){return service.listarDoSolicitante(UsuarioAutenticado.from(jwt));}
+ @GetMapping("/{id}") public ProtocoloResponse porId(@PathVariable Long id,@AuthenticationPrincipal Jwt jwt){return service.buscarPorId(id,UsuarioAutenticado.from(jwt));}
+ @GetMapping("/codigo/{codigo}") public ProtocoloResponse porCodigo(@PathVariable String codigo,@AuthenticationPrincipal Jwt jwt){return service.buscarPorCodigo(codigo,UsuarioAutenticado.from(jwt));}
+ @GetMapping("/usuario/{usuarioId}") public List<ProtocoloResponse> porUsuario(@PathVariable Long usuarioId,@AuthenticationPrincipal Jwt jwt){return service.listarPorUsuario(usuarioId,UsuarioAutenticado.from(jwt));}
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\protocolo\dto\ProtocoloResponse.java =====
+
+package com.prefeitura.conecta.protocolo.dto;
+import com.prefeitura.conecta.protocolo.entity.*;
+import com.prefeitura.conecta.reclamacao.entity.EnderecoOcorrencia;
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+/**
+ * endereco: texto completo (sempre presente).
+ * cepâ€¦referencia: endereÃ§o estruturado; nulos nas reclamaÃ§Ãµes registradas antes da versÃ£o 2.2.
+ * latitude/longitude: nulas quando o cidadÃ£o nÃ£o marcou o ponto no mapa.
+ */
+public record ProtocoloResponse(Long id,String codigo,String status,LocalDateTime criadoEm,
+ Long reclamacaoId,String nomeSolicitante,String categoria,String tipoProblema,String descricao,String endereco,
+ String cep,String logradouro,String numero,String complemento,String bairro,String cidade,String uf,String referencia,
+ BigDecimal latitude,BigDecimal longitude) {
+ public static ProtocoloResponse from(Protocolo p) {
+  var r=p.getReclamacao(); var c=r.getCategoria(); EnderecoOcorrencia e=r.getEnderecoDetalhado();
+  return new ProtocoloResponse(p.getId(),p.getCodigo(),p.getStatus().name(),p.getCriadoEm(),
+   r.getId(),r.getUsuario().getNome(),c.getNomeArea(),c.getNomeTipo(),r.getDescricao(),r.getEndereco(),
+   e==null?null:e.getCep(),e==null?null:e.getLogradouro(),e==null?null:e.getNumero(),e==null?null:e.getComplemento(),
+   e==null?null:e.getBairro(),e==null?null:e.getCidade(),e==null?null:e.getUf(),e==null?null:e.getReferencia(),
+   r.getLatitude(),r.getLongitude());
+ }
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\protocolo\entity\Protocolo.java =====
+
+package com.prefeitura.conecta.protocolo.entity;
+import com.prefeitura.conecta.reclamacao.entity.Reclamacao;
+import jakarta.persistence.*;
+import java.time.LocalDateTime;
+@Entity @Table(name="protocolos")
+public class Protocolo {
+ @Id @GeneratedValue(strategy=GenerationType.IDENTITY) private Long id;
+ @Column(nullable=false,unique=true,length=40) private String codigo;
+ @OneToOne(optional=false,fetch=FetchType.LAZY) @JoinColumn(name="reclamacao_id",nullable=false,unique=true) private Reclamacao reclamacao;
+ @Enumerated(EnumType.STRING) @Column(nullable=false,length=20) private StatusProtocolo status=StatusProtocolo.EM_ANALISE;
+ @Column(name="criado_em",nullable=false) private LocalDateTime criadoEm=LocalDateTime.now();
+ protected Protocolo(){}
+ public Protocolo(String codigo,Reclamacao r){this.codigo=codigo;this.reclamacao=r;this.status=StatusProtocolo.EM_ANALISE;}
+ public Long getId(){return id;} public String getCodigo(){return codigo;} public Reclamacao getReclamacao(){return reclamacao;}
+ public StatusProtocolo getStatus(){return status;} public LocalDateTime getCriadoEm(){return criadoEm;}
+ public void atualizarStatus(StatusProtocolo novoStatus){
+  if(novoStatus==null) throw new IllegalArgumentException("Status Ã© obrigatÃ³rio.");
+  this.status=novoStatus;
+ }
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\protocolo\entity\StatusProtocolo.java =====
+
+package com.prefeitura.conecta.protocolo.entity;
+public enum StatusProtocolo { EM_ANALISE, EM_ABERTO, CONCLUIDO }
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\protocolo\repository\ProtocoloRepository.java =====
+
+package com.prefeitura.conecta.protocolo.repository;
+
+import com.prefeitura.conecta.protocolo.entity.Protocolo;
+import com.prefeitura.conecta.protocolo.entity.StatusProtocolo;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.*;
+import org.springframework.data.repository.query.Param;
+
+import java.time.LocalDateTime;
+import java.util.*;
+
+public interface ProtocoloRepository extends JpaRepository<Protocolo,Long>, JpaSpecificationExecutor<Protocolo> {
+ @Query("select p from Protocolo p join fetch p.reclamacao r join fetch r.usuario join fetch r.categoria where p.id=:id")
+ Optional<Protocolo> buscarCompletoPorId(@Param("id") Long id);
+
+ @Query("select p from Protocolo p join fetch p.reclamacao r join fetch r.usuario join fetch r.categoria where p.codigo=:codigo")
+ Optional<Protocolo> buscarCompletoPorCodigo(@Param("codigo") String codigo);
+
+ @Query("select p from Protocolo p join fetch p.reclamacao r join fetch r.usuario join fetch r.categoria where r.usuario.id=:usuarioId order by p.criadoEm desc")
+ List<Protocolo> listarPorUsuario(@Param("usuarioId") Long usuarioId);
+
+ long countByStatus(StatusProtocolo status);
+
+ @Query("select count(p) from Protocolo p where p.status <> :concluido and p.criadoEm < :limite")
+ long contarAguardandoHaMaisDe(@Param("concluido") StatusProtocolo concluido,
+                               @Param("limite") LocalDateTime limite);
+
+ @Query("""
+  select c.nomeArea, count(p)
+  from Protocolo p join p.reclamacao r join r.categoria c
+  group by c.nomeArea order by count(p) desc
+  """)
+ List<Object[]> contarPorCategoria();
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\protocolo\service\ProtocoloService.java =====
+
+package com.prefeitura.conecta.protocolo.service;
+import com.prefeitura.conecta.protocolo.dto.ProtocoloResponse;
+import com.prefeitura.conecta.protocolo.entity.Protocolo;
+import com.prefeitura.conecta.protocolo.repository.ProtocoloRepository;
+import com.prefeitura.conecta.shared.security.UsuarioAutenticado;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import java.util.List;
+import java.util.NoSuchElementException;
+/**
+ * Consulta de protocolos com isolamento por cidadÃ£o.
+ * Protocolo de outro cidadÃ£o responde 404 (e nÃ£o 403) para nÃ£o revelar que o ID/cÃ³digo existe.
+ */
+@Service @Transactional(readOnly=true)
+public class ProtocoloService {
+ private final ProtocoloRepository repo;
+ public ProtocoloService(ProtocoloRepository repo){this.repo=repo;}
+
+ public ProtocoloResponse buscarPorId(Long id,UsuarioAutenticado solicitante){
+  return ProtocoloResponse.from(verificarPosse(repo.buscarCompletoPorId(id).orElseThrow(this::naoEncontrado),solicitante));
+ }
+ public ProtocoloResponse buscarPorCodigo(String codigo,UsuarioAutenticado solicitante){
+  String normalizado=codigo==null?"":codigo.trim().toUpperCase();
+  return ProtocoloResponse.from(verificarPosse(repo.buscarCompletoPorCodigo(normalizado).orElseThrow(this::naoEncontrado),solicitante));
+ }
+ /** Mantido por compatibilidade com o contrato original: sÃ³ aceita o prÃ³prio usuarioId (ou ADMIN). */
+ public List<ProtocoloResponse> listarPorUsuario(Long usuarioId,UsuarioAutenticado solicitante){
+  if(!solicitante.admin() && !solicitante.id().equals(usuarioId))
+   throw new AccessDeniedException("VocÃª sÃ³ pode consultar os seus prÃ³prios protocolos.");
+  return repo.listarPorUsuario(usuarioId).stream().map(ProtocoloResponse::from).toList();
+ }
+ public List<ProtocoloResponse> listarDoSolicitante(UsuarioAutenticado solicitante){
+  return repo.listarPorUsuario(solicitante.id()).stream().map(ProtocoloResponse::from).toList();
+ }
+
+ private Protocolo verificarPosse(Protocolo p,UsuarioAutenticado solicitante){
+  if(solicitante.admin()) return p;
+  if(!p.getReclamacao().getUsuario().getId().equals(solicitante.id())) throw naoEncontrado();
+  return p;
+ }
+ private NoSuchElementException naoEncontrado(){return new NoSuchElementException("Protocolo nÃ£o encontrado.");}
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\reclamacao\controller\ReclamacaoController.java =====
+
+package com.prefeitura.conecta.reclamacao.controller;
+import com.prefeitura.conecta.reclamacao.dto.ReclamacaoRequest;
+import com.prefeitura.conecta.reclamacao.service.ReclamacaoService;
+import com.prefeitura.conecta.protocolo.dto.ProtocoloResponse;
+import com.prefeitura.conecta.shared.security.UsuarioAutenticado;
+import jakarta.validation.Valid;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.web.bind.annotation.*;
+@RestController @RequestMapping("/api/reclamacoes")
+public class ReclamacaoController {
+ private final ReclamacaoService service;
+ public ReclamacaoController(ReclamacaoService service){this.service=service;}
+ /** Registra a reclamaÃ§Ã£o do cidadÃ£o autenticado e devolve o protocolo gerado (201). */
+ @PostMapping @ResponseStatus(HttpStatus.CREATED)
+ public ProtocoloResponse registrar(@Valid @RequestBody ReclamacaoRequest req,@AuthenticationPrincipal Jwt jwt){
+  return service.registrar(req,UsuarioAutenticado.from(jwt).id());
+ }
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\reclamacao\dto\ReclamacaoRequest.java =====
+
+package com.prefeitura.conecta.reclamacao.dto;
+import jakarta.validation.constraints.*;
+import java.math.BigDecimal;
+/**
+ * Registro de reclamaÃ§Ã£o. O cidadÃ£o NÃƒO Ã© informado aqui: ele Ã© obtido do token JWT.
+ * O endereÃ§o chega estruturado (o frontend preenche a partir do CEP via ViaCEP e o cidadÃ£o confere);
+ * o texto completo Ã© montado pelo backend. latitude/longitude sÃ£o opcionais, mas devem vir juntas.
+ */
+public record ReclamacaoRequest(
+ @NotNull(message="Selecione o tipo de problema.") @Positive(message="Categoria invÃ¡lida.") Long categoriaId,
+ @NotBlank(message="Descreva o problema.") @Size(max=5000,message="A descriÃ§Ã£o deve ter no mÃ¡ximo 5000 caracteres.") String descricao,
+ @NotBlank(message="Informe o CEP.") @Pattern(regexp="[0-9]{5}-?[0-9]{3}",message="CEP invÃ¡lido. Use 8 nÃºmeros.") String cep,
+ @NotBlank(message="Informe a rua.") @Size(max=150,message="A rua deve ter no mÃ¡ximo 150 caracteres.") String logradouro,
+ @NotBlank(message="Informe o nÃºmero (ou S/N).") @Size(max=20,message="O nÃºmero deve ter no mÃ¡ximo 20 caracteres.") String numero,
+ @Size(max=100,message="O complemento deve ter no mÃ¡ximo 100 caracteres.") String complemento,
+ @NotBlank(message="Informe o bairro.") @Size(max=100,message="O bairro deve ter no mÃ¡ximo 100 caracteres.") String bairro,
+ @NotBlank(message="Informe a cidade.") @Size(max=100,message="A cidade deve ter no mÃ¡ximo 100 caracteres.") String cidade,
+ @NotBlank(message="Informe a UF.") @Pattern(regexp="[A-Za-z]{2}",message="UF invÃ¡lida.") String uf,
+ @Size(max=150,message="O ponto de referÃªncia deve ter no mÃ¡ximo 150 caracteres.") String referencia,
+ @DecimalMin(value="-90.0",message="Latitude invÃ¡lida.") @DecimalMax(value="90.0",message="Latitude invÃ¡lida.") BigDecimal latitude,
+ @DecimalMin(value="-180.0",message="Longitude invÃ¡lida.") @DecimalMax(value="180.0",message="Longitude invÃ¡lida.") BigDecimal longitude) {}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\reclamacao\entity\EnderecoOcorrencia.java =====
+
+package com.prefeitura.conecta.reclamacao.entity;
+import jakarta.persistence.Column;
+import jakarta.persistence.Embeddable;
+/**
+ * EndereÃ§o estruturado da ocorrÃªncia (preenchido a partir do CEP no frontend e conferido pelo cidadÃ£o).
+ * Embutido na tabela reclamacoes. Colunas separadas permitem relatÃ³rios por bairro/cidade no futuro painel da prefeitura.
+ * ReclamaÃ§Ãµes antigas (antes desta versÃ£o) tÃªm todas estas colunas nulas e sÃ³ o texto em reclamacoes.endereco.
+ */
+@Embeddable
+public class EnderecoOcorrencia {
+ public static final int MAX_TEXTO=250; // tamanho de reclamacoes.endereco
+
+ @Column(length=8) private String cep;
+ @Column(length=150) private String logradouro;
+ @Column(length=20) private String numero;
+ @Column(length=100) private String complemento;
+ @Column(length=100) private String bairro;
+ @Column(length=100) private String cidade;
+ @Column(length=2) private String uf;
+ @Column(length=150) private String referencia;
+
+ protected EnderecoOcorrencia(){}
+ public EnderecoOcorrencia(String cep,String logradouro,String numero,String complemento,String bairro,String cidade,String uf,String referencia){
+  this.cep=cep;this.logradouro=logradouro;this.numero=numero;this.complemento=complemento;
+  this.bairro=bairro;this.cidade=cidade;this.uf=uf;this.referencia=referencia;
+ }
+
+ /** Texto Ãºnico para exibiÃ§Ã£o e compatibilidade: "Rua X, 123, Apto 4 - Bairro, Cidade/UF - CEP 00000-000". */
+ public String textoCompleto(){
+  var sb=new StringBuilder(logradouro).append(", ").append(numero);
+  if(complemento!=null) sb.append(", ").append(complemento);
+  sb.append(" - ").append(bairro).append(", ").append(cidade).append('/').append(uf);
+  sb.append(" - CEP ").append(cep, 0, 5).append('-').append(cep.substring(5));
+  return sb.length()<=MAX_TEXTO?sb.toString():sb.substring(0,MAX_TEXTO);
+ }
+
+ public String getCep(){return cep;} public String getLogradouro(){return logradouro;} public String getNumero(){return numero;}
+ public String getComplemento(){return complemento;} public String getBairro(){return bairro;} public String getCidade(){return cidade;}
+ public String getUf(){return uf;} public String getReferencia(){return referencia;}
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\reclamacao\entity\Reclamacao.java =====
+
+package com.prefeitura.conecta.reclamacao.entity;
+import com.prefeitura.conecta.auth.entity.Usuario;
+import com.prefeitura.conecta.catalogo.entity.CategoriaProblema;
+import jakarta.persistence.*;
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+@Entity @Table(name="reclamacoes")
+public class Reclamacao {
+ @Id @GeneratedValue(strategy=GenerationType.IDENTITY) private Long id;
+ @ManyToOne(optional=false,fetch=FetchType.LAZY) @JoinColumn(name="usuario_id",nullable=false) private Usuario usuario;
+ @ManyToOne(optional=false,fetch=FetchType.LAZY) @JoinColumn(name="categoria_id",nullable=false) private CategoriaProblema categoria;
+ @Column(nullable=false,columnDefinition="text") private String descricao;
+ /** Texto completo do endereÃ§o (montado a partir de enderecoDetalhado; nas reclamaÃ§Ãµes antigas, digitado livremente). */
+ @Column(nullable=false,length=250) private String endereco;
+ /** EndereÃ§o estruturado. Nulo nas reclamaÃ§Ãµes registradas antes desta versÃ£o. */
+ @Embedded private EnderecoOcorrencia enderecoDetalhado;
+ /** LocalizaÃ§Ã£o exata (opcional), em graus decimais. Ou ambas preenchidas, ou ambas nulas (CHECK no banco). */
+ @Column(precision=9,scale=6) private BigDecimal latitude;
+ @Column(precision=9,scale=6) private BigDecimal longitude;
+ @Column(nullable=false) private LocalDateTime criadaEm=LocalDateTime.now();
+ protected Reclamacao(){}
+ public Reclamacao(Usuario u,CategoriaProblema c,String d,EnderecoOcorrencia end,BigDecimal lat,BigDecimal lng){
+  usuario=u;categoria=c;descricao=d;enderecoDetalhado=end;endereco=end.textoCompleto();latitude=lat;longitude=lng;
+ }
+ public Long getId(){return id;} public Usuario getUsuario(){return usuario;} public CategoriaProblema getCategoria(){return categoria;}
+ public String getDescricao(){return descricao;} public String getEndereco(){return endereco;} public LocalDateTime getCriadaEm(){return criadaEm;}
+ public EnderecoOcorrencia getEnderecoDetalhado(){return enderecoDetalhado;}
+ public BigDecimal getLatitude(){return latitude;} public BigDecimal getLongitude(){return longitude;}
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\reclamacao\repository\ReclamacaoRepository.java =====
+
+package com.prefeitura.conecta.reclamacao.repository;
+import com.prefeitura.conecta.reclamacao.entity.Reclamacao;
+import org.springframework.data.jpa.repository.JpaRepository;
+public interface ReclamacaoRepository extends JpaRepository<Reclamacao,Long> {}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\reclamacao\service\ReclamacaoService.java =====
+
+package com.prefeitura.conecta.reclamacao.service;
+import com.prefeitura.conecta.auth.repository.UsuarioRepository;
+import com.prefeitura.conecta.catalogo.repository.CategoriaProblemaRepository;
+import com.prefeitura.conecta.protocolo.entity.Protocolo;
+import com.prefeitura.conecta.protocolo.dto.ProtocoloResponse;
+import com.prefeitura.conecta.protocolo.repository.ProtocoloRepository;
+import com.prefeitura.conecta.reclamacao.dto.ReclamacaoRequest;
+import com.prefeitura.conecta.reclamacao.entity.EnderecoOcorrencia;
+import com.prefeitura.conecta.reclamacao.entity.Reclamacao;
+import com.prefeitura.conecta.reclamacao.repository.ReclamacaoRepository;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.util.Locale;
+import java.util.UUID;
+@Service
+public class ReclamacaoService {
+ private final UsuarioRepository usuarios; private final CategoriaProblemaRepository categorias;
+ private final ReclamacaoRepository reclamacoes; private final ProtocoloRepository protocolos;
+ public ReclamacaoService(UsuarioRepository u,CategoriaProblemaRepository c,ReclamacaoRepository r,ProtocoloRepository p){usuarios=u;categorias=c;reclamacoes=r;protocolos=p;}
+ /** @param usuarioId id do cidadÃ£o autenticado (vindo do JWT, nunca do corpo da requisiÃ§Ã£o). */
+ @Transactional public ProtocoloResponse registrar(ReclamacaoRequest req,Long usuarioId) {
+  var usuario=usuarios.findById(usuarioId).orElseThrow(()->new java.util.NoSuchElementException("CidadÃ£o nÃ£o encontrado."));
+  var categoria=categorias.findById(req.categoriaId()).filter(x->x.isAtivo()).orElseThrow(()->new IllegalArgumentException("Categoria invÃ¡lida ou inativa."));
+  if((req.latitude()==null)!=(req.longitude()==null)) throw new IllegalArgumentException("Informe latitude e longitude juntas, ou nenhuma das duas.");
+  var reclamacao=reclamacoes.save(new Reclamacao(usuario,categoria,req.descricao().trim(),montarEndereco(req),
+   arredondar(req.latitude()),arredondar(req.longitude())));
+  String codigo="PC-"+LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE)+"-"+UUID.randomUUID().toString().substring(0,8).toUpperCase();
+  var protocolo=protocolos.save(new Protocolo(codigo,reclamacao));
+  return ProtocoloResponse.from(protocolos.buscarCompletoPorId(protocolo.getId()).orElseThrow());
+ }
+ /** Normaliza o endereÃ§o recebido: CEP sÃ³ com dÃ­gitos, UF maiÃºscula, campos opcionais vazios viram null. */
+ static EnderecoOcorrencia montarEndereco(ReclamacaoRequest r){
+  return new EnderecoOcorrencia(r.cep().replace("-",""),r.logradouro().trim(),r.numero().trim().toUpperCase(Locale.ROOT),
+   vazioParaNull(r.complemento()),r.bairro().trim(),r.cidade().trim(),r.uf().trim().toUpperCase(Locale.ROOT),vazioParaNull(r.referencia()));
+ }
+ private static String vazioParaNull(String v){return v==null||v.isBlank()?null:v.trim();}
+ /** 6 casas decimais â‰ˆ 11 cm; Ã© a precisÃ£o da coluna NUMERIC(9,6). */
+ private static BigDecimal arredondar(BigDecimal v){return v==null?null:v.setScale(6,RoundingMode.HALF_UP);}
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\shared\armazenamento\ArmazenamentoLocal.java =====
+
+package com.prefeitura.conecta.shared.armazenamento;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.time.YearMonth;
+import java.util.NoSuchElementException;
+import java.util.UUID;
+import java.util.regex.Pattern;
+
+/**
+ * Armazenamento em pasta local (decisÃ£o de MVP: o sistema roda em localhost, sem servidor de arquivos).
+ * Estrutura: {pasta}/AAAA/MM/{uuid}.{extensao}. A pasta deve ficar FORA do projeto e do Git (veja UPLOADS_DIR no .env).
+ *
+ * SeguranÃ§a: a chave Ã© gerada aqui (UUID) e validada por expressÃ£o regular antes de qualquer leitura,
+ * e o caminho final precisa estar dentro da pasta base (impede "../" e caminhos absolutos).
+ */
+public class ArmazenamentoLocal implements ArmazenamentoService {
+
+    private static final Pattern CHAVE_VALIDA = Pattern.compile("\\d{4}/\\d{2}/[0-9a-f-]{36}\\.(jpg|png)");
+    private static final Pattern EXTENSAO_VALIDA = Pattern.compile("jpg|png");
+
+    private final Path base;
+
+    public ArmazenamentoLocal(Path pasta) {
+        this.base = pasta.toAbsolutePath().normalize();
+        try {
+            Files.createDirectories(base);
+        } catch (IOException e) {
+            throw new UncheckedIOException("NÃ£o foi possÃ­vel criar a pasta de uploads: " + base, e);
+        }
+    }
+
+    public Path getBase() { return base; }
+
+    @Override
+    public String salvar(byte[] dados, String extensao) {
+        if (!EXTENSAO_VALIDA.matcher(extensao).matches()) throw new IllegalArgumentException("ExtensÃ£o nÃ£o permitida.");
+        YearMonth mes = YearMonth.now();
+        String chave = String.format("%04d/%02d/%s.%s", mes.getYear(), mes.getMonthValue(), UUID.randomUUID(), extensao);
+        Path destino = resolver(chave);
+        try {
+            Files.createDirectories(destino.getParent());
+            // Grava num arquivo temporÃ¡rio e depois move: nunca fica um arquivo "pela metade" com o nome final.
+            Path temporario = Files.createTempFile(destino.getParent(), ".envio-", ".tmp");
+            try {
+                Files.write(temporario, dados);
+                try {
+                    Files.move(temporario, destino, StandardCopyOption.ATOMIC_MOVE);
+                } catch (AtomicMoveNotSupportedException e) {
+                    Files.move(temporario, destino);
+                }
+            } finally {
+                Files.deleteIfExists(temporario);
+            }
+            return chave;
+        } catch (IOException e) {
+            throw new UncheckedIOException("Falha ao gravar o arquivo.", e);
+        }
+    }
+
+    @Override
+    public byte[] ler(String chave) {
+        try {
+            return Files.readAllBytes(resolver(chave));
+        } catch (NoSuchFileException e) {
+            throw new NoSuchElementException("Arquivo nÃ£o encontrado.");
+        } catch (IOException e) {
+            throw new UncheckedIOException("Falha ao ler o arquivo.", e);
+        }
+    }
+
+    @Override
+    public void excluir(String chave) {
+        try {
+            Files.deleteIfExists(resolver(chave));
+        } catch (IOException | IllegalArgumentException e) {
+            // ExclusÃ£o Ã© "melhor esforÃ§o" (usada para desfazer gravaÃ§Ãµes); nÃ£o interrompe o fluxo.
+        }
+    }
+
+    private Path resolver(String chave) {
+        if (chave == null || !CHAVE_VALIDA.matcher(chave).matches()) throw new IllegalArgumentException("Chave de arquivo invÃ¡lida.");
+        Path caminho = base.resolve(chave).normalize();
+        if (!caminho.startsWith(base)) throw new IllegalArgumentException("Chave de arquivo invÃ¡lida.");
+        return caminho;
+    }
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\shared\armazenamento\ArmazenamentoService.java =====
+
+package com.prefeitura.conecta.shared.armazenamento;
+
+/**
+ * Onde os arquivos (fotos das ocorrÃªncias) ficam guardados.
+ *
+ * DecisÃ£o de MVP: a implementaÃ§Ã£o atual Ã© {@link ArmazenamentoLocal} (uma pasta no computador que roda o backend).
+ * Em produÃ§Ã£o, basta criar outra implementaÃ§Ã£o (MinIO/Amazon S3) e trocar o bean em ArmazenamentoConfig;
+ * nenhuma regra de negÃ³cio depende de onde o arquivo estÃ¡.
+ */
+public interface ArmazenamentoService {
+
+    /** Grava os bytes e devolve a chave (identificador) gerada pelo sistema. Nunca usa o nome enviado pelo usuÃ¡rio. */
+    String salvar(byte[] dados, String extensao);
+
+    /** LÃª o arquivo pela chave. LanÃ§a {@link java.util.NoSuchElementException} se nÃ£o existir. */
+    byte[] ler(String chave);
+
+    /** Remove o arquivo, sem lanÃ§ar erro se ele nÃ£o existir (usado para desfazer gravaÃ§Ãµes). */
+    void excluir(String chave);
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\shared\exception\ConflitoException.java =====
+
+package com.prefeitura.conecta.shared.exception;
+/** ViolaÃ§Ã£o de unicidade de regra de negÃ³cio (ex.: CPF ou e-mail jÃ¡ cadastrado). Responde 409. */
+public class ConflitoException extends RuntimeException {
+ public ConflitoException(String mensagem){super(mensagem);}
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\shared\exception\CredenciaisInvalidasException.java =====
+
+package com.prefeitura.conecta.shared.exception;
+/** Login com credenciais invÃ¡lidas. Responde 401 com mensagem genÃ©rica (nÃ£o revela se o usuÃ¡rio existe). */
+public class CredenciaisInvalidasException extends RuntimeException {
+ public CredenciaisInvalidasException(){super("CPF/e-mail ou senha invÃ¡lidos.");}
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\shared\security\UsuarioAutenticado.java =====
+
+package com.prefeitura.conecta.shared.security;
+import org.springframework.security.oauth2.jwt.Jwt;
+/**
+ * Identidade do cidadÃ£o extraÃ­da do JWT validado pelo Spring Security.
+ * Ã‰ a ÃšNICA fonte confiÃ¡vel do usuÃ¡rio logado: nunca use um usuarioId vindo do corpo/URL da requisiÃ§Ã£o para decidir acesso.
+ */
+public record UsuarioAutenticado(Long id,String papel) {
+ public static final String CLAIM_PAPEL="papel";
+ public static UsuarioAutenticado from(Jwt jwt){
+  if(jwt==null) throw new IllegalStateException("RequisiÃ§Ã£o sem autenticaÃ§Ã£o.");
+  return new UsuarioAutenticado(Long.valueOf(jwt.getSubject()),jwt.getClaimAsString(CLAIM_PAPEL));
+ }
+ public boolean admin(){return "ADMIN".equals(papel);}
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\shared\ApiExceptionHandler.java =====
+
+package com.prefeitura.conecta.shared;
+import com.prefeitura.conecta.shared.exception.ConflitoException;
+import com.prefeitura.conecta.shared.exception.CredenciaisInvalidasException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.*;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
+import java.util.*;
+/**
+ * Formato padronizado de erro: {"erro": "mensagem"} e, para validaÃ§Ã£o, {"erro": "Dados invÃ¡lidos", "detalhes": [{"campo","mensagem"}]}.
+ * Mensagens internas (stack trace, SQL) nunca sÃ£o devolvidas ao cliente.
+ */
+@RestControllerAdvice
+public class ApiExceptionHandler {
+ private static final Logger log=LoggerFactory.getLogger(ApiExceptionHandler.class);
+
+ @ExceptionHandler(NoSuchElementException.class) @ResponseStatus(HttpStatus.NOT_FOUND)
+ public Map<String,String> notFound(Exception e){return Map.of("erro",e.getMessage());}
+
+ @ExceptionHandler(ConflitoException.class) @ResponseStatus(HttpStatus.CONFLICT)
+ public Map<String,String> conflict(Exception e){return Map.of("erro",e.getMessage());}
+
+ /** Corrida entre duas requisiÃ§Ãµes de cadastro com o mesmo CPF/e-mail: a constraint UNIQUE do banco Ã© a Ãºltima barreira. */
+ @ExceptionHandler(DataIntegrityViolationException.class) @ResponseStatus(HttpStatus.CONFLICT)
+ public Map<String,String> integrity(DataIntegrityViolationException e){
+  log.warn("ViolaÃ§Ã£o de integridade: {}",e.getMostSpecificCause().getMessage());
+  return Map.of("erro","Registro duplicado ou invÃ¡lido.");
+ }
+
+ @ExceptionHandler(IllegalArgumentException.class) @ResponseStatus(HttpStatus.BAD_REQUEST)
+ public Map<String,String> badRequest(Exception e){return Map.of("erro",e.getMessage());}
+
+ @ExceptionHandler(CredenciaisInvalidasException.class) @ResponseStatus(HttpStatus.UNAUTHORIZED)
+ public Map<String,String> unauthorized(Exception e){return Map.of("erro",e.getMessage());}
+
+ @ExceptionHandler(AccessDeniedException.class) @ResponseStatus(HttpStatus.FORBIDDEN)
+ public Map<String,String> forbidden(Exception e){return Map.of("erro",e.getMessage());}
+
+ @ExceptionHandler(MethodArgumentNotValidException.class) @ResponseStatus(HttpStatus.BAD_REQUEST)
+ public Map<String,Object> invalid(MethodArgumentNotValidException e){
+  var errors=e.getBindingResult().getFieldErrors().stream().map(x->Map.of("campo",x.getField(),"mensagem",Objects.toString(x.getDefaultMessage(),"InvÃ¡lido"))).toList();
+  return Map.of("erro","Dados invÃ¡lidos","detalhes",errors);
+ }
+
+ @ExceptionHandler(HttpMessageNotReadableException.class) @ResponseStatus(HttpStatus.BAD_REQUEST)
+ public Map<String,String> unreadable(Exception e){return Map.of("erro","Corpo da requisiÃ§Ã£o ausente ou em formato JSON invÃ¡lido.");}
+
+ @ExceptionHandler(MethodArgumentTypeMismatchException.class) @ResponseStatus(HttpStatus.BAD_REQUEST)
+ public Map<String,String> typeMismatch(MethodArgumentTypeMismatchException e){return Map.of("erro","ParÃ¢metro invÃ¡lido: "+e.getName()+".");}
+
+ @ExceptionHandler(NoResourceFoundException.class) @ResponseStatus(HttpStatus.NOT_FOUND)
+ public Map<String,String> noResource(Exception e){return Map.of("erro","Recurso nÃ£o encontrado.");}
+
+ @ExceptionHandler(HttpRequestMethodNotSupportedException.class) @ResponseStatus(HttpStatus.METHOD_NOT_ALLOWED)
+ public Map<String,String> method(Exception e){return Map.of("erro","MÃ©todo HTTP nÃ£o suportado neste endpoint.");}
+
+ /** Arquivo acima de spring.servlet.multipart.max-file-size (5 MB) ou envio acima de max-request-size. */
+ @ExceptionHandler(MaxUploadSizeExceededException.class) @ResponseStatus(HttpStatus.PAYLOAD_TOO_LARGE)
+ public Map<String,String> uploadGrande(Exception e){return Map.of("erro","Cada foto pode ter no mÃ¡ximo 5 MB.");}
+
+ @ExceptionHandler(MissingServletRequestPartException.class) @ResponseStatus(HttpStatus.BAD_REQUEST)
+ public Map<String,String> semArquivo(Exception e){return Map.of("erro","Selecione ao menos uma foto.");}
+
+ @ExceptionHandler(MultipartException.class) @ResponseStatus(HttpStatus.BAD_REQUEST)
+ public Map<String,String> multipart(Exception e){return Map.of("erro","Envio de arquivos invÃ¡lido.");}
+
+ @ExceptionHandler(Exception.class) @ResponseStatus(HttpStatus.INTERNAL_SERVER_ERROR)
+ public Map<String,String> generic(Exception e){
+  log.error("Erro nÃ£o tratado",e);
+  return Map.of("erro","Erro interno. Tente novamente mais tarde.");
+ }
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\java\com\prefeitura\conecta\PrefeituraConectaApplication.java =====
+
+package com.prefeitura.conecta;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+@SpringBootApplication
+public class PrefeituraConectaApplication {
+ public static void main(String[] args) { SpringApplication.run(PrefeituraConectaApplication.class, args); }
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\resources\db\migracao-001-autenticacao.sql =====
+
+-- MigraÃ§Ã£o 001 â€” autenticaÃ§Ã£o do cidadÃ£o
+-- Aplicar em bancos criados com o schema original (antes da autenticaÃ§Ã£o). Idempotente: pode rodar mais de uma vez.
+BEGIN;
+
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS senha_hash VARCHAR(100);
+
+-- Ãndice para a FK de categoria (consultas/joins por categoria).
+CREATE INDEX IF NOT EXISTS idx_reclamacoes_categoria ON reclamacoes(categoria_id);
+
+COMMIT;
+
+-- ATENÃ‡ÃƒO: cidadÃ£os cadastrados antes desta migraÃ§Ã£o ficam com senha_hash NULL e NÃƒO conseguem fazer login.
+-- NÃ£o hÃ¡ fluxo de "definir/recuperar senha" no MVP. Em ambiente de desenvolvimento, a opÃ§Ã£o mais simples Ã©
+-- recadastrÃ¡-los (removendo antes os registros de teste) â€” veja docs/RELATORIO.md, seÃ§Ã£o PendÃªncias.
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\resources\db\migracao-002-localizacao.sql =====
+
+-- MigraÃ§Ã£o 002 â€” localizaÃ§Ã£o exata da reclamaÃ§Ã£o (Google Maps)
+-- Aplicar em bancos que jÃ¡ existiam antes desta versÃ£o. Idempotente: pode rodar mais de uma vez.
+BEGIN;
+
+ALTER TABLE reclamacoes ADD COLUMN IF NOT EXISTS latitude NUMERIC(9,6);
+ALTER TABLE reclamacoes ADD COLUMN IF NOT EXISTS longitude NUMERIC(9,6);
+
+-- Ou as duas coordenadas sÃ£o informadas (e vÃ¡lidas), ou nenhuma.
+ALTER TABLE reclamacoes DROP CONSTRAINT IF EXISTS ck_reclamacoes_localizacao;
+ALTER TABLE reclamacoes ADD CONSTRAINT ck_reclamacoes_localizacao CHECK (
+ (latitude IS NULL AND longitude IS NULL) OR
+ (latitude IS NOT NULL AND longitude IS NOT NULL
+  AND latitude BETWEEN -90 AND 90 AND longitude BETWEEN -180 AND 180)
+);
+
+COMMIT;
+-- ReclamaÃ§Ãµes antigas continuam vÃ¡lidas, apenas sem localizaÃ§Ã£o (latitude/longitude nulas).
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\resources\db\migracao-003-endereco-cep.sql =====
+
+-- MigraÃ§Ã£o 003 â€” endereÃ§o estruturado da reclamaÃ§Ã£o (preenchido pelo CEP)
+-- Aplicar em bancos que jÃ¡ existiam antes da versÃ£o 2.2. Idempotente: pode rodar mais de uma vez.
+BEGIN;
+
+ALTER TABLE reclamacoes ADD COLUMN IF NOT EXISTS cep VARCHAR(8);
+ALTER TABLE reclamacoes ADD COLUMN IF NOT EXISTS logradouro VARCHAR(150);
+ALTER TABLE reclamacoes ADD COLUMN IF NOT EXISTS numero VARCHAR(20);
+ALTER TABLE reclamacoes ADD COLUMN IF NOT EXISTS complemento VARCHAR(100);
+ALTER TABLE reclamacoes ADD COLUMN IF NOT EXISTS bairro VARCHAR(100);
+ALTER TABLE reclamacoes ADD COLUMN IF NOT EXISTS cidade VARCHAR(100);
+ALTER TABLE reclamacoes ADD COLUMN IF NOT EXISTS uf VARCHAR(2);
+ALTER TABLE reclamacoes ADD COLUMN IF NOT EXISTS referencia VARCHAR(150);
+
+-- CEP sÃ³ com 8 dÃ­gitos e UF com 2 letras maiÃºsculas (quando preenchidos).
+ALTER TABLE reclamacoes DROP CONSTRAINT IF EXISTS ck_reclamacoes_cep;
+ALTER TABLE reclamacoes ADD CONSTRAINT ck_reclamacoes_cep CHECK (cep IS NULL OR cep ~ '^[0-9]{8}$');
+ALTER TABLE reclamacoes DROP CONSTRAINT IF EXISTS ck_reclamacoes_uf;
+ALTER TABLE reclamacoes ADD CONSTRAINT ck_reclamacoes_uf CHECK (uf IS NULL OR uf ~ '^[A-Z]{2}$');
+
+-- Para relatÃ³rios por bairro no futuro painel da prefeitura.
+CREATE INDEX IF NOT EXISTS idx_reclamacoes_cidade_bairro ON reclamacoes(cidade, bairro);
+
+COMMIT;
+-- ReclamaÃ§Ãµes antigas continuam vÃ¡lidas: ficam com essas colunas nulas e o texto em "endereco".
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\resources\db\migracao-004-anexos.sql =====
+
+-- MigraÃ§Ã£o 004 â€” fotos das ocorrÃªncias (tabela anexos)
+-- Aplicar em bancos que jÃ¡ existiam antes da versÃ£o 2.3. Idempotente: pode rodar mais de uma vez.
+-- Os arquivos ficam na pasta UPLOADS_DIR; o banco guarda sÃ³ os metadados de cada foto.
+BEGIN;
+
+CREATE TABLE IF NOT EXISTS anexos (
+ id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+ reclamacao_id BIGINT NOT NULL REFERENCES reclamacoes(id) ON DELETE CASCADE,
+ nome_original VARCHAR(255) NOT NULL,
+ tipo_conteudo VARCHAR(20) NOT NULL CHECK (tipo_conteudo IN ('image/jpeg','image/png')),
+ tamanho_bytes INTEGER NOT NULL CHECK (tamanho_bytes > 0 AND tamanho_bytes <= 5242880),
+ largura INTEGER NOT NULL CHECK (largura > 0),
+ altura INTEGER NOT NULL CHECK (altura > 0),
+ chave_arquivo VARCHAR(100) NOT NULL UNIQUE,
+ criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_anexos_reclamacao ON anexos(reclamacao_id);
+
+COMMIT;
+-- ObservaÃ§Ã£o: ON DELETE CASCADE apaga os REGISTROS das fotos junto com a reclamaÃ§Ã£o, mas nÃ£o os arquivos
+-- na pasta. No MVP nÃ£o hÃ¡ exclusÃ£o de reclamaÃ§Ãµes pela aplicaÃ§Ã£o.
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\resources\db\schema.sql =====
+
+-- Prefeitura Conecta â€” schema completo (PostgreSQL 14+)
+-- Para bancos JÃ criados com versÃµes anteriores, execute as migraÃ§Ãµes que faltarem, em ordem:
+--   db/migracao-001-autenticacao.sql, db/migracao-002-localizacao.sql, db/migracao-003-endereco-cep.sql, db/migracao-004-anexos.sql
+-- (este arquivo Ã© idempotente, mas CREATE TABLE IF NOT EXISTS nÃ£o adiciona colunas a tabelas existentes).
+
+CREATE TABLE IF NOT EXISTS usuarios (
+ id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+ nome VARCHAR(150) NOT NULL,
+ email VARCHAR(180) NOT NULL UNIQUE,
+ cpf VARCHAR(11) NOT NULL UNIQUE,
+ endereco VARCHAR(250),
+ tipo_usuario VARCHAR(20) NOT NULL DEFAULT 'CIDADAO',
+ -- Hash BCrypt da senha (nunca texto puro). Nulo apenas para cadastros anteriores Ã  autenticaÃ§Ã£o.
+ senha_hash VARCHAR(100),
+ criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS categorias_problema (
+ id BIGINT PRIMARY KEY,
+ codigo_area VARCHAR(50) NOT NULL,
+ nome_area VARCHAR(100) NOT NULL,
+ codigo_tipo VARCHAR(70) NOT NULL,
+ nome_tipo VARCHAR(120) NOT NULL,
+ ativo BOOLEAN NOT NULL DEFAULT TRUE,
+ CONSTRAINT uk_categoria_codigo UNIQUE(codigo_area,codigo_tipo)
+);
+
+CREATE TABLE IF NOT EXISTS reclamacoes (
+ id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+ usuario_id BIGINT NOT NULL REFERENCES usuarios(id),
+ categoria_id BIGINT NOT NULL REFERENCES categorias_problema(id),
+ descricao TEXT NOT NULL,
+ -- Texto completo do endereÃ§o (montado pelo backend a partir dos campos abaixo).
+ endereco VARCHAR(250) NOT NULL,
+ -- EndereÃ§o estruturado (preenchido pelo CEP). Nulo apenas em reclamaÃ§Ãµes anteriores Ã  versÃ£o 2.2.
+ cep VARCHAR(8),
+ logradouro VARCHAR(150),
+ numero VARCHAR(20),
+ complemento VARCHAR(100),
+ bairro VARCHAR(100),
+ cidade VARCHAR(100),
+ uf VARCHAR(2),
+ referencia VARCHAR(150),
+ -- LocalizaÃ§Ã£o exata informada pelo cidadÃ£o (opcional). Graus decimais, ~11 cm de precisÃ£o com 6 casas.
+ latitude NUMERIC(9,6),
+ longitude NUMERIC(9,6),
+ criada_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ CONSTRAINT ck_reclamacoes_localizacao CHECK (
+  (latitude IS NULL AND longitude IS NULL) OR
+  (latitude IS NOT NULL AND longitude IS NOT NULL
+  AND latitude BETWEEN -90 AND 90 AND longitude BETWEEN -180 AND 180)
+ ),
+ CONSTRAINT ck_reclamacoes_cep CHECK (cep IS NULL OR cep ~ '^[0-9]{8}$'),
+ CONSTRAINT ck_reclamacoes_uf CHECK (uf IS NULL OR uf ~ '^[A-Z]{2}$')
+);
+
+CREATE TABLE IF NOT EXISTS protocolos (
+ id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+ codigo VARCHAR(40) NOT NULL UNIQUE,
+ reclamacao_id BIGINT NOT NULL UNIQUE REFERENCES reclamacoes(id),
+ status VARCHAR(20) NOT NULL DEFAULT 'EM_ANALISE'
+   CHECK (status IN ('EM_ANALISE','EM_ABERTO','CONCLUIDO')),
+ criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS anexos (
+ id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+ reclamacao_id BIGINT NOT NULL REFERENCES reclamacoes(id) ON DELETE CASCADE,
+ nome_original VARCHAR(255) NOT NULL,
+ tipo_conteudo VARCHAR(20) NOT NULL CHECK (tipo_conteudo IN ('image/jpeg','image/png')),
+ tamanho_bytes INTEGER NOT NULL CHECK (tamanho_bytes > 0 AND tamanho_bytes <= 5242880),
+ largura INTEGER NOT NULL CHECK (largura > 0),
+ altura INTEGER NOT NULL CHECK (altura > 0),
+ -- Chave do arquivo no armazenamento (ex.: 2026/12/<uuid>.jpg). O arquivo NÃƒO fica no banco.
+ chave_arquivo VARCHAR(100) NOT NULL UNIQUE,
+ criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_reclamacoes_usuario ON reclamacoes(usuario_id);
+CREATE INDEX IF NOT EXISTS idx_anexos_reclamacao ON anexos(reclamacao_id);
+CREATE INDEX IF NOT EXISTS idx_reclamacoes_categoria ON reclamacoes(categoria_id);
+CREATE INDEX IF NOT EXISTS idx_reclamacoes_cidade_bairro ON reclamacoes(cidade, bairro);
+CREATE INDEX IF NOT EXISTS idx_protocolos_reclamacao ON protocolos(reclamacao_id);
+CREATE INDEX IF NOT EXISTS idx_protocolos_codigo ON protocolos(codigo);
+
+INSERT INTO categorias_problema (id,codigo_area,nome_area,codigo_tipo,nome_tipo) VALUES
+ (1,'INFRAESTRUTURA','Infraestrutura','BURACO_NA_RUA','Buraco na rua'),
+ (2,'INFRAESTRUTURA','Infraestrutura','CALCADA_DANIFICADA','CalÃ§ada danificada'),
+ (3,'INFRAESTRUTURA','Infraestrutura','ASFALTO_DANIFICADO','Asfalto danificado'),
+ (4,'INFRAESTRUTURA','Infraestrutura','BUEIRO_DANIFICADO','Bueiro danificado'),
+ (5,'ILUMINACAO','IluminaÃ§Ã£o pÃºblica','POSTE_APAGADO','Poste apagado'),
+ (6,'ILUMINACAO','IluminaÃ§Ã£o pÃºblica','LAMPADA_QUEBRADA','LÃ¢mpada quebrada'),
+ (7,'LIMPEZA_URBANA','Limpeza urbana','DESCARTE_IRREGULAR','Descarte irregular de resÃ­duos'),
+ (8,'LIMPEZA_URBANA','Limpeza urbana','COLETA_NAO_REALIZADA','Coleta nÃ£o realizada'),
+ (9,'MEIO_AMBIENTE','Meio ambiente','ARVORE_COM_RISCO','Ãrvore com risco de queda'),
+ (10,'MEIO_AMBIENTE','Meio ambiente','PODA_NECESSARIA','Poda necessÃ¡ria')
+ON CONFLICT (id) DO NOTHING;
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\main\resources\application.properties =====
+
+spring.application.name=prefeitura-conecta
+server.port=${SERVER_PORT:8080}
+
+# LÃª variÃ¡veis de um arquivo .env local (opcional, NÃƒO versionado â€” veja .env.example), procurando na pasta
+# atual e em backend/ (caso a aplicaÃ§Ã£o seja iniciada a partir da raiz do repositÃ³rio, como no IntelliJ).
+# VariÃ¡veis de ambiente do sistema tambÃ©m funcionam e tÃªm precedÃªncia.
+spring.config.import=optional:file:.env[.properties],optional:file:backend/.env[.properties]
+
+# --- PostgreSQL ---
+# Sem valor padrÃ£o para a senha: defina DB_PASSWORD no .env ou no ambiente.
+spring.datasource.url=${DB_URL:jdbc:postgresql://localhost:5432/prefeitura_conecta}
+spring.datasource.username=${DB_USERNAME:postgres}
+spring.datasource.password=${DB_PASSWORD}
+spring.jpa.hibernate.ddl-auto=validate
+spring.jpa.show-sql=${SHOW_SQL:false}
+spring.jpa.properties.hibernate.format_sql=true
+spring.jpa.open-in-view=false
+spring.sql.init.mode=never
+
+# --- AutenticaÃ§Ã£o (JWT HS256) ---
+# ObrigatÃ³rio: string aleatÃ³ria com pelo menos 32 caracteres. Ex.: openssl rand -base64 48
+app.jwt.secret=${JWT_SECRET:}
+app.jwt.expiracao-minutos=${JWT_EXPIRACAO_MINUTOS:60}
+
+# --- CORS ---
+# Origens do frontend autorizadas, separadas por vÃ­rgula.
+app.cors.allowed-origins=${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://localhost:3000}
+
+# --- Fotos das ocorrÃªncias (decisÃ£o de MVP: pasta local; ver ArmazenamentoConfig) ---
+# Pasta FORA do projeto e do Git. PadrÃ£o: <pasta do usuÃ¡rio>/prefeitura-conecta-uploads
+app.uploads.dir=${UPLOADS_DIR:${user.home}/prefeitura-conecta-uploads}
+# Limites: 5 MB por foto; atÃ© 5 fotos por envio (5 x 5 MB + folga do multipart).
+spring.servlet.multipart.max-file-size=5MB
+spring.servlet.multipart.max-request-size=26MB
+# Deixa o Tomcat ler o restante de um upload grande para conseguir responder 413 com a mensagem (em vez de cortar a conexÃ£o).
+server.tomcat.max-swallow-size=-1
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\test\java\com\prefeitura\conecta\anexo\imagem\ProcessadorImagemTest.java =====
+
+package com.prefeitura.conecta.anexo.imagem;
+
+import org.junit.jupiter.api.Test;
+
+import javax.imageio.ImageIO;
+import java.awt.Color;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.util.zip.CRC32;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** Testes do processamento de imagens. SÃ³ JDK: nÃ£o sobe Spring nem banco. */
+class ProcessadorImagemTest {
+
+    private static final String SEGREDO = "GPS-SEGREDO-DO-CIDADAO";
+    private static final int VERMELHO = 0xFF0000, AZUL = 0x0000FF;
+
+    // ---------- helpers ----------
+
+    /** Imagem 4x2: metade esquerda vermelha, metade direita azul. */
+    private static BufferedImage meioAMeio(int tipo) {
+        BufferedImage img = new BufferedImage(4, 2, tipo);
+        for (int y = 0; y < 2; y++) for (int x = 0; x < 4; x++) img.setRGB(x, y, x < 2 ? 0xFF000000 | VERMELHO : 0xFF000000 | AZUL);
+        return img;
+    }
+
+    private static byte[] codificar(BufferedImage img, String formato) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        assertTrue(ImageIO.write(img, formato, out));
+        return out.toByteArray();
+    }
+
+    /** Insere um segmento APP1/EXIF logo apÃ³s o SOI, com a orientaÃ§Ã£o e um texto (tag Make) contendo SEGREDO. */
+    static byte[] jpegComExif(byte[] jpeg, int orientacao, boolean bigEndian) {
+        byte[] texto = (SEGREDO + "\0").getBytes(StandardCharsets.US_ASCII);
+        int ifdTamanho = 2 + 2 * 12 + 4;
+        ByteBuffer tiff = ByteBuffer.allocate(8 + ifdTamanho + texto.length).order(bigEndian ? ByteOrder.BIG_ENDIAN : ByteOrder.LITTLE_ENDIAN);
+        tiff.put(bigEndian ? (byte) 'M' : (byte) 'I').put(bigEndian ? (byte) 'M' : (byte) 'I').putShort((short) 42).putInt(8);
+        tiff.putShort((short) 2);
+        tiff.putShort((short) 0x010F).putShort((short) 2).putInt(texto.length).putInt(8 + ifdTamanho); // Make (ASCII)
+        tiff.putShort((short) 0x0112).putShort((short) 3).putInt(1).putShort((short) orientacao).putShort((short) 0); // Orientation
+        tiff.putInt(0);
+        tiff.put(texto);
+        byte[] exif = ByteBuffer.allocate(6 + tiff.capacity()).put("Exif\0\0".getBytes(StandardCharsets.US_ASCII)).put(tiff.array()).array();
+        int tamanhoSegmento = exif.length + 2;
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(jpeg, 0, 2); // SOI
+        out.write(0xFF); out.write(0xE1); out.write(tamanhoSegmento >> 8); out.write(tamanhoSegmento & 0xFF);
+        out.write(exif, 0, exif.length);
+        out.write(jpeg, 2, jpeg.length - 2);
+        return out.toByteArray();
+    }
+
+    /** Insere um bloco de texto (tEXt) antes do IEND de um PNG. */
+    static byte[] pngComTexto(byte[] png, String texto) {
+        byte[] tipoEDados = ("tEXt" + "Comment\0" + texto).getBytes(StandardCharsets.ISO_8859_1);
+        CRC32 crc = new CRC32();
+        crc.update(tipoEDados);
+        ByteBuffer bloco = ByteBuffer.allocate(4 + tipoEDados.length + 4).putInt(tipoEDados.length - 4).put(tipoEDados).putInt((int) crc.getValue());
+        int iend = png.length - 12;
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(png, 0, iend);
+        out.write(bloco.array(), 0, bloco.capacity());
+        out.write(png, iend, 12);
+        return out.toByteArray();
+    }
+
+    /** PNG que declara 10000x10000 no cabeÃ§alho (100 MP), sem dados reais. */
+    static byte[] pngGigante() {
+        ByteBuffer ihdr = ByteBuffer.allocate(4 + 13).put("IHDR".getBytes(StandardCharsets.US_ASCII))
+            .putInt(10000).putInt(10000).put((byte) 8).put((byte) 2).put((byte) 0).put((byte) 0).put((byte) 0);
+        CRC32 crc = new CRC32();
+        crc.update(ihdr.array());
+        ByteBuffer png = ByteBuffer.allocate(8 + 4 + 17 + 4 + 12);
+        png.put(new byte[]{(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A});
+        png.putInt(13).put(ihdr.array()).putInt((int) crc.getValue());
+        CRC32 crcFim = new CRC32();
+        crcFim.update("IEND".getBytes(StandardCharsets.US_ASCII));
+        png.putInt(0).put("IEND".getBytes(StandardCharsets.US_ASCII)).putInt((int) crcFim.getValue());
+        return png.array();
+    }
+
+    private static boolean contem(byte[] dados, String texto) {
+        return new String(dados, StandardCharsets.ISO_8859_1).contains(texto);
+    }
+
+    private static int rgb(BufferedImage img, int x, int y) { return img.getRGB(x, y) & 0xFFFFFF; }
+
+    private static boolean perto(int cor, int esperado) {
+        int dr = Math.abs(((cor >> 16) & 0xFF) - ((esperado >> 16) & 0xFF));
+        int dg = Math.abs(((cor >> 8) & 0xFF) - ((esperado >> 8) & 0xFF));
+        int db = Math.abs((cor & 0xFF) - (esperado & 0xFF));
+        return dr < 60 && dg < 60 && db < 60; // tolerÃ¢ncia para a compressÃ£o JPEG
+    }
+
+    // ---------- testes ----------
+
+    @Test
+    void detectaFormatoPelaAssinaturaENaoPelaExtensao() throws Exception {
+        assertEquals(ProcessadorImagem.Formato.PNG, ProcessadorImagem.detectarFormato(codificar(meioAMeio(BufferedImage.TYPE_INT_RGB), "png")));
+        assertEquals(ProcessadorImagem.Formato.JPEG, ProcessadorImagem.detectarFormato(codificar(meioAMeio(BufferedImage.TYPE_INT_RGB), "jpg")));
+        byte[] textoRenomeadoParaJpg = "isto nÃ£o Ã© uma imagem".getBytes(StandardCharsets.UTF_8);
+        assertNull(ProcessadorImagem.detectarFormato(textoRenomeadoParaJpg));
+        var e = assertThrows(ImagemInvalidaException.class, () -> ProcessadorImagem.processar(textoRenomeadoParaJpg));
+        assertTrue(e.getMessage().contains("Formato nÃ£o aceito"));
+    }
+
+    @Test
+    void recusaArquivoVazioOuMaiorQue5MB() {
+        assertThrows(ImagemInvalidaException.class, () -> ProcessadorImagem.processar(new byte[0]));
+        byte[] grande = new byte[(int) ProcessadorImagem.TAMANHO_MAXIMO_BYTES + 1];
+        grande[0] = (byte) 0xFF; grande[1] = (byte) 0xD8; grande[2] = (byte) 0xFF;
+        var e = assertThrows(ImagemInvalidaException.class, () -> ProcessadorImagem.processar(grande));
+        assertTrue(e.getMessage().contains("5 MB"));
+    }
+
+    @Test
+    void jpegDeCelularEhGiradoPelaOrientacaoEPerdeOExif() throws Exception {
+        byte[] original = jpegComExif(codificar(meioAMeio(BufferedImage.TYPE_INT_RGB), "jpg"), 6, false);
+        assertTrue(contem(original, SEGREDO));
+        assertEquals(6, OrientacaoExif.ler(original));
+
+        var r = ProcessadorImagem.processar(original);
+
+        assertEquals(ProcessadorImagem.Formato.JPEG, r.formato());
+        assertEquals(2, r.largura());  // 4x2 girada 90Â° â†’ 2x4
+        assertEquals(4, r.altura());
+        BufferedImage saida = ImageIO.read(new ByteArrayInputStream(r.dados()));
+        assertTrue(perto(rgb(saida, 0, 0), VERMELHO), "a metade vermelha (esquerda) deve ir para cima");
+        assertTrue(perto(rgb(saida, 1, 3), AZUL), "a metade azul (direita) deve ir para baixo");
+        assertFalse(contem(r.dados(), SEGREDO), "metadados EXIF devem ser removidos");
+        assertFalse(contem(r.dados(), "Exif"));
+        assertEquals(1, OrientacaoExif.ler(r.dados()));
+    }
+
+    @Test
+    void leOrientacaoEmBigEndianTambem() throws Exception {
+        byte[] jpeg = codificar(meioAMeio(BufferedImage.TYPE_INT_RGB), "jpg");
+        assertEquals(8, OrientacaoExif.ler(jpegComExif(jpeg, 8, true)));
+        assertEquals(3, OrientacaoExif.ler(jpegComExif(jpeg, 3, false)));
+        assertEquals(1, OrientacaoExif.ler(jpeg));
+        assertEquals(1, OrientacaoExif.ler(new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE1, 0, 99}));
+    }
+
+    @Test
+    void pngPerdeTextosEscondidosEMantemATransparencia() throws Exception {
+        BufferedImage img = new BufferedImage(3, 3, BufferedImage.TYPE_INT_ARGB);
+        img.setRGB(1, 1, 0x80FF0000);
+        byte[] original = pngComTexto(codificar(img, "png"), SEGREDO);
+        assertTrue(contem(original, SEGREDO));
+
+        var r = ProcessadorImagem.processar(original);
+
+        assertEquals(ProcessadorImagem.Formato.PNG, r.formato());
+        assertFalse(contem(r.dados(), SEGREDO));
+        BufferedImage saida = ImageIO.read(new ByteArrayInputStream(r.dados()));
+        assertTrue(saida.getColorModel().hasAlpha());
+        assertEquals(0x80, (saida.getRGB(1, 1) >>> 24));
+    }
+
+    @Test
+    void recusaResolucaoGiganteSemDecodificar() {
+        var e = assertThrows(ImagemInvalidaException.class, () -> ProcessadorImagem.processar(pngGigante()));
+        assertTrue(e.getMessage().contains("resoluÃ§Ã£o"));
+    }
+
+    @Test
+    void reduzFotosMuitoGrandesPara2560Px() throws Exception {
+        var r = ProcessadorImagem.processar(codificar(new BufferedImage(3000, 1000, BufferedImage.TYPE_INT_RGB), "png"));
+        assertEquals(2560, r.largura());
+        assertEquals(853, r.altura());
+    }
+
+    @Test
+    void recusaJpegCorrompido() {
+        byte[] corrompido = {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 1, 2, 3, 4, 5, 6, 7, 8};
+        var e = assertThrows(ImagemInvalidaException.class, () -> ProcessadorImagem.processar(corrompido));
+        assertTrue(e.getMessage().contains("NÃ£o foi possÃ­vel ler"));
+    }
+
+    @Test
+    void aplicaAsOitoOrientacoes() {
+        // Imagem 3x2 com o pixel (0,0) marcado; verifica para onde ele vai em cada orientaÃ§Ã£o.
+        BufferedImage base = new BufferedImage(3, 2, BufferedImage.TYPE_INT_RGB);
+        base.setRGB(0, 0, Color.WHITE.getRGB());
+        int[][] esperado = { // {largura, altura, x, y} do pixel branco depois da orientaÃ§Ã£o
+            null, {3, 2, 0, 0}, {3, 2, 2, 0}, {3, 2, 2, 1}, {3, 2, 0, 1}, {2, 3, 0, 0}, {2, 3, 1, 0}, {2, 3, 1, 2}, {2, 3, 0, 2},
+        };
+        for (int o = 1; o <= 8; o++) {
+            BufferedImage r = ProcessadorImagem.aplicarOrientacao(base, o);
+            assertEquals(esperado[o][0], r.getWidth(), "largura, orientaÃ§Ã£o " + o);
+            assertEquals(esperado[o][1], r.getHeight(), "altura, orientaÃ§Ã£o " + o);
+            assertEquals(0xFFFFFF, rgb(r, esperado[o][2], esperado[o][3]), "pixel marcado, orientaÃ§Ã£o " + o);
+        }
+    }
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\test\java\com\prefeitura\conecta\shared\armazenamento\ArmazenamentoLocalTest.java =====
+
+package com.prefeitura.conecta.shared.armazenamento;
+
+import org.junit.jupiter.api.Test;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.NoSuchElementException;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class ArmazenamentoLocalTest {
+
+    private static ArmazenamentoLocal novo() throws Exception {
+        return new ArmazenamentoLocal(Files.createTempDirectory("pc-armazenamento-"));
+    }
+
+    @Test
+    void salvaLeEExcluiComChaveGeradaPeloSistema() throws Exception {
+        ArmazenamentoLocal a = novo();
+        byte[] dados = {1, 2, 3};
+        String chave = a.salvar(dados, "jpg");
+        assertTrue(chave.matches("\\d{4}/\\d{2}/[0-9a-f-]{36}\\.jpg"), "chave: " + chave);
+        assertTrue(Arrays.equals(dados, a.ler(chave)));
+        assertTrue(Files.exists(a.getBase().resolve(chave)));
+        a.excluir(chave);
+        assertFalse(Files.exists(a.getBase().resolve(chave)));
+        assertThrows(NoSuchElementException.class, () -> a.ler(chave));
+        a.excluir(chave); // excluir de novo nÃ£o dÃ¡ erro
+    }
+
+    @Test
+    void naoDeixaArquivoTemporarioParaTras() throws Exception {
+        ArmazenamentoLocal a = novo();
+        String chave = a.salvar(new byte[]{9}, "png");
+        try (var arquivos = Files.list(a.getBase().resolve(chave).getParent())) {
+            assertEquals(1, (int) arquivos.count());
+        }
+    }
+
+    @Test
+    void recusaChavesQueTentamSairDaPasta() throws Exception {
+        ArmazenamentoLocal a = novo();
+        Path fora = Files.createTempFile("segredo-", ".txt");
+        for (String chave : new String[]{"../../etc/passwd", fora.toString(), "2026/12/../../x.jpg", "2026/12/abc.jpg", "", null}) {
+            assertThrows(IllegalArgumentException.class, () -> a.ler(chave), "chave aceita indevidamente: " + chave);
+        }
+        assertThrows(IllegalArgumentException.class, () -> a.salvar(new byte[]{1}, "exe"));
+        assertThrows(IllegalArgumentException.class, () -> a.salvar(new byte[]{1}, "jpg/../../x"));
+    }
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\test\java\com\prefeitura\conecta\FluxoCidadaoIntegrationTest.java =====
+
+package com.prefeitura.conecta;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.prefeitura.conecta.auth.repository.UsuarioRepository;
+import org.junit.jupiter.api.*;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockMultipartFile;
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import org.springframework.test.web.servlet.MockMvc;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+/**
+ * Fluxo completo do cidadÃ£o + isolamento entre cidadÃ£os.
+ * CPFs usados aqui sÃ£o nÃºmeros de teste com dÃ­gitos verificadores vÃ¡lidos, nÃ£o pertencem a cidadÃ£os reais do sistema.
+ */
+@SpringBootTest
+@AutoConfigureMockMvc
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
+class FluxoCidadaoIntegrationTest {
+
+    @Autowired MockMvc mvc;
+    @Autowired ObjectMapper json;
+    @Autowired UsuarioRepository usuarios;
+
+    static String tokenAna, tokenBeto;
+    static long idAna, idBeto, protocoloAnaId, reclamacaoAnaId;
+    static String protocoloAnaCodigo;
+
+    private String cadastro(String nome, String email, String cpf, String senha) {
+        return """
+            {"nome":"%s","email":"%s","cpf":"%s","endereco":"Rua de Teste, 1","senha":"%s"}
+            """.formatted(nome, email, cpf, senha);
+    }
+
+    private JsonNode body(org.springframework.test.web.servlet.ResultActions r) throws Exception {
+        return json.readTree(r.andReturn().getResponse().getContentAsString());
+    }
+
+    private String login(String login, String senha) throws Exception {
+        var r = mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"login\":\"%s\",\"senha\":\"%s\"}".formatted(login, senha)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.tipo").value("Bearer"));
+        return body(r).get("token").asText();
+    }
+
+    @Test @Order(1)
+    void catalogoEhPublicoESoTrazAtivas() throws Exception {
+        mvc.perform(get("/api/catalogo/categorias"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$", hasSize(2)))
+            .andExpect(jsonPath("$[*].id", not(hasItem(99))));
+    }
+
+    @Test @Order(2)
+    void cadastroValidaCamposEGuardaSenhaComoHash() throws Exception {
+        mvc.perform(post("/api/usuarios").contentType(MediaType.APPLICATION_JSON)
+                .content(cadastro("", "invalido", "12345678900", "123")))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.erro").value("Dados invÃ¡lidos"))
+            .andExpect(jsonPath("$.detalhes[*].campo", hasItems("nome", "email", "cpf", "senha")));
+
+        var r = mvc.perform(post("/api/usuarios").contentType(MediaType.APPLICATION_JSON)
+                .content(cadastro("Ana Teste", "Ana@Teste.com", "52998224725", "senhaDaAna1")))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.email").value("ana@teste.com"))
+            .andExpect(jsonPath("$.senha").doesNotExist())
+            .andExpect(jsonPath("$.senhaHash").doesNotExist());
+        idAna = body(r).get("id").asLong();
+
+        var hash = usuarios.findById(idAna).orElseThrow().getSenhaHash();
+        assertThat(hash).startsWith("$2").doesNotContain("senhaDaAna1");
+
+        var r2 = mvc.perform(post("/api/usuarios").contentType(MediaType.APPLICATION_JSON)
+                .content(cadastro("Beto Teste", "beto@teste.com", "11144477735", "senhaDoBeto1")))
+            .andExpect(status().isCreated());
+        idBeto = body(r2).get("id").asLong();
+
+        mvc.perform(post("/api/usuarios").contentType(MediaType.APPLICATION_JSON)
+                .content(cadastro("Outra", "outra@teste.com", "52998224725", "qualquer123")))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.erro").value("CPF jÃ¡ cadastrado."));
+    }
+
+    @Test @Order(3)
+    void loginRejeitaSenhaErradaEAceitaCpfOuEmail() throws Exception {
+        mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"login\":\"52998224725\",\"senha\":\"errada\"}"))
+            .andExpect(status().isUnauthorized())
+            .andExpect(jsonPath("$.erro").value("CPF/e-mail ou senha invÃ¡lidos."));
+        mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"login\":\"naoexiste@teste.com\",\"senha\":\"qualquer\"}"))
+            .andExpect(status().isUnauthorized());
+
+        tokenAna = login("529.982.247-25", "senhaDaAna1");
+        tokenBeto = login("BETO@teste.com", "senhaDoBeto1");
+
+        mvc.perform(get("/api/auth/me").header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenAna))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.id").value(idAna));
+    }
+
+    @Test @Order(4)
+    void reclamacaoExigeTokenEGeraProtocoloEmAnalise() throws Exception {
+        String req = "{\"categoriaId\":1,\"descricao\":\"Buraco grande.\",\"cep\":\"01001000\",\"logradouro\":\"PraÃ§a da SÃ©\",\"numero\":\"100\",\"bairro\":\"SÃ©\",\"cidade\":\"SÃ£o Paulo\",\"uf\":\"SP\"}";
+        mvc.perform(post("/api/reclamacoes").contentType(MediaType.APPLICATION_JSON).content(req))
+            .andExpect(status().isUnauthorized());
+
+        // usuarioId enviado pelo cliente deve ser IGNORADO: o dono Ã© sempre o usuÃ¡rio do token.
+        String reqComUsuarioForjado = "{\"usuarioId\":%d,\"categoriaId\":1,\"descricao\":\"Buraco grande.\",\"cep\":\"01001000\",\"logradouro\":\"PraÃ§a da SÃ©\",\"numero\":\"100\",\"bairro\":\"SÃ©\",\"cidade\":\"SÃ£o Paulo\",\"uf\":\"SP\"}".formatted(idBeto);
+        var r = mvc.perform(post("/api/reclamacoes").contentType(MediaType.APPLICATION_JSON)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenAna).content(reqComUsuarioForjado))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.status").value("EM_ANALISE"))
+            .andExpect(jsonPath("$.codigo", matchesPattern("PC-\\d{8}-[0-9A-F]{8}")))
+            .andExpect(jsonPath("$.nomeSolicitante").value("Ana Teste"))
+            .andExpect(jsonPath("$.categoria").value("Infraestrutura"))
+            .andExpect(jsonPath("$.tipoProblema").value("Buraco na rua"))
+            .andExpect(jsonPath("$.criadoEm").exists());
+        protocoloAnaId = body(r).get("id").asLong();
+        reclamacaoAnaId = body(r).get("reclamacaoId").asLong();
+        protocoloAnaCodigo = body(r).get("codigo").asText();
+
+        mvc.perform(post("/api/reclamacoes").contentType(MediaType.APPLICATION_JSON)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenAna)
+                .content("{\"categoriaId\":99,\"descricao\":\"x\",\"cep\":\"01001000\",\"logradouro\":\"PraÃ§a da SÃ©\",\"numero\":\"100\",\"bairro\":\"SÃ©\",\"cidade\":\"SÃ£o Paulo\",\"uf\":\"SP\"}"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.erro").value("Categoria invÃ¡lida ou inativa."));
+    }
+
+    @Test @Order(5)
+    void donoConsultaSeusProtocolos() throws Exception {
+        var auth = "Bearer " + tokenAna;
+        mvc.perform(get("/api/protocolos/" + protocoloAnaId).header(HttpHeaders.AUTHORIZATION, auth))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.codigo").value(protocoloAnaCodigo));
+        mvc.perform(get("/api/protocolos/codigo/" + protocoloAnaCodigo.toLowerCase()).header(HttpHeaders.AUTHORIZATION, auth))
+            .andExpect(status().isOk());
+        mvc.perform(get("/api/protocolos/usuario/" + idAna).header(HttpHeaders.AUTHORIZATION, auth))
+            .andExpect(status().isOk()).andExpect(jsonPath("$", hasSize(1)));
+        mvc.perform(get("/api/protocolos/meus").header(HttpHeaders.AUTHORIZATION, auth))
+            .andExpect(status().isOk()).andExpect(jsonPath("$", hasSize(1)));
+    }
+
+    @Test @Order(6)
+    void outroCidadaoNaoAcessaProtocolosAlheios() throws Exception {
+        var auth = "Bearer " + tokenBeto;
+        mvc.perform(get("/api/protocolos/" + protocoloAnaId).header(HttpHeaders.AUTHORIZATION, auth))
+            .andExpect(status().isNotFound());
+        mvc.perform(get("/api/protocolos/codigo/" + protocoloAnaCodigo).header(HttpHeaders.AUTHORIZATION, auth))
+            .andExpect(status().isNotFound());
+        mvc.perform(get("/api/protocolos/usuario/" + idAna).header(HttpHeaders.AUTHORIZATION, auth))
+            .andExpect(status().isForbidden());
+        mvc.perform(get("/api/protocolos/meus").header(HttpHeaders.AUTHORIZATION, auth))
+            .andExpect(status().isOk()).andExpect(jsonPath("$", hasSize(0)));
+        mvc.perform(get("/api/usuarios/" + idAna).header(HttpHeaders.AUTHORIZATION, auth))
+            .andExpect(status().isForbidden());
+        mvc.perform(get("/api/usuarios").header(HttpHeaders.AUTHORIZATION, auth))
+            .andExpect(status().isForbidden());
+    }
+
+    @Test @Order(7)
+    void tokenInvalidoEhRejeitado() throws Exception {
+        mvc.perform(get("/api/protocolos/meus").header(HttpHeaders.AUTHORIZATION, "Bearer abc.def.ghi"))
+            .andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/protocolos/abc").header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenAna))
+            .andExpect(status().isBadRequest());
+    }
+
+    @Test @Order(8)
+    void corsPermiteFrontendLocal() throws Exception {
+        mvc.perform(options("/api/protocolos/meus")
+                .header(HttpHeaders.ORIGIN, "http://localhost:5173")
+                .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "GET")
+                .header(HttpHeaders.ACCESS_CONTROL_REQUEST_HEADERS, "authorization"))
+            .andExpect(status().isOk())
+            .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, "http://localhost:5173"));
+        mvc.perform(options("/api/protocolos/meus")
+                .header(HttpHeaders.ORIGIN, "http://site-malicioso.com")
+                .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "GET"))
+            .andExpect(status().isForbidden());
+    }
+
+    @Test @Order(9)
+    void localizacaoEhOpcionalMasValidada() throws Exception {
+        var auth = "Bearer " + tokenAna;
+        // Com localizaÃ§Ã£o: arredondada para 6 casas e devolvida no protocolo.
+        mvc.perform(post("/api/reclamacoes").contentType(MediaType.APPLICATION_JSON).header(HttpHeaders.AUTHORIZATION, auth)
+                .content("{\"categoriaId\":5,\"descricao\":\"Poste apagado.\",\"cep\":\"01001000\",\"logradouro\":\"PraÃ§a da SÃ©\",\"numero\":\"100\",\"bairro\":\"SÃ©\",\"cidade\":\"SÃ£o Paulo\",\"uf\":\"SP\",\"latitude\":-23.5505199123,\"longitude\":-46.6333094}"))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.latitude").value(-23.55052))
+            .andExpect(jsonPath("$.longitude").value(-46.633309));
+        // Sem localizaÃ§Ã£o: campos nulos (protocolo registrado no teste 4).
+        mvc.perform(get("/api/protocolos/" + protocoloAnaId).header(HttpHeaders.AUTHORIZATION, auth))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.latitude").value(nullValue()))
+            .andExpect(jsonPath("$.longitude").value(nullValue()));
+        // SÃ³ uma das coordenadas â†’ 400.
+        mvc.perform(post("/api/reclamacoes").contentType(MediaType.APPLICATION_JSON).header(HttpHeaders.AUTHORIZATION, auth)
+                .content("{\"categoriaId\":5,\"descricao\":\"x\",\"cep\":\"01001000\",\"logradouro\":\"PraÃ§a da SÃ©\",\"numero\":\"100\",\"bairro\":\"SÃ©\",\"cidade\":\"SÃ£o Paulo\",\"uf\":\"SP\",\"latitude\":-23.5}"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.erro").value("Informe latitude e longitude juntas, ou nenhuma das duas."));
+        // Fora da faixa â†’ 400 com erro no campo.
+        mvc.perform(post("/api/reclamacoes").contentType(MediaType.APPLICATION_JSON).header(HttpHeaders.AUTHORIZATION, auth)
+                .content("{\"categoriaId\":5,\"descricao\":\"x\",\"cep\":\"01001000\",\"logradouro\":\"PraÃ§a da SÃ©\",\"numero\":\"100\",\"bairro\":\"SÃ©\",\"cidade\":\"SÃ£o Paulo\",\"uf\":\"SP\",\"latitude\":95,\"longitude\":10}"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.detalhes[0].campo").value("latitude"));
+    }
+
+    @Test @Order(10)
+    void enderecoEstruturadoEhNormalizadoEValidado() throws Exception {
+        var auth = "Bearer " + tokenAna;
+        mvc.perform(post("/api/reclamacoes").contentType(MediaType.APPLICATION_JSON).header(HttpHeaders.AUTHORIZATION, auth)
+                .content("{\"categoriaId\":1,\"descricao\":\"Buraco.\",\"cep\":\"01001-000\",\"logradouro\":\" PraÃ§a da SÃ© \",\"numero\":\"s/n\",\"complemento\":\"  \",\"bairro\":\"SÃ©\",\"cidade\":\"SÃ£o Paulo\",\"uf\":\"sp\",\"referencia\":\"Em frente Ã  catedral\"}"))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.cep").value("01001000"))
+            .andExpect(jsonPath("$.logradouro").value("PraÃ§a da SÃ©"))
+            .andExpect(jsonPath("$.numero").value("S/N"))
+            .andExpect(jsonPath("$.complemento").value(nullValue()))
+            .andExpect(jsonPath("$.uf").value("SP"))
+            .andExpect(jsonPath("$.referencia").value("Em frente Ã  catedral"))
+            .andExpect(jsonPath("$.endereco").value("PraÃ§a da SÃ©, S/N - SÃ©, SÃ£o Paulo/SP - CEP 01001-000"));
+        // Campos obrigatÃ³rios e formatos.
+        mvc.perform(post("/api/reclamacoes").contentType(MediaType.APPLICATION_JSON).header(HttpHeaders.AUTHORIZATION, auth)
+                .content("{\"categoriaId\":1,\"descricao\":\"x\",\"cep\":\"123\",\"logradouro\":\"\",\"numero\":\"\",\"bairro\":\"\",\"cidade\":\"\",\"uf\":\"S\"}"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.detalhes[*].campo", hasItems("cep", "logradouro", "numero", "bairro", "cidade", "uf")));
+    }
+
+    private static byte[] png(int w, int h) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB), "png", out);
+        return out.toByteArray();
+    }
+
+    @Test @Order(11)
+    void fotosSoODonoEnviaEVeComLimitesDeFormatoEQuantidade() throws Exception {
+        String url = "/api/reclamacoes/" + reclamacaoAnaId + "/anexos";
+        var foto1 = new MockMultipartFile("arquivos", "buraco 1.png", "image/png", png(40, 30));
+        var foto2 = new MockMultipartFile("arquivos", "C:\\fotos\\buraco2.PNG", "image/png", png(20, 20));
+
+        // Sem token â†’ 401
+        mvc.perform(multipart(url).file(foto1)).andExpect(status().isUnauthorized());
+
+        // Dono envia 2 fotos â†’ 201, nome sem pastas
+        var r = mvc.perform(multipart(url).file(foto1).file(foto2).header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenAna))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$", hasSize(2)))
+            .andExpect(jsonPath("$[0].nomeOriginal").value("buraco 1.png"))
+            .andExpect(jsonPath("$[1].nomeOriginal").value("buraco2.PNG"))
+            .andExpect(jsonPath("$[0].tipoConteudo").value("image/png"))
+            .andExpect(jsonPath("$[0].largura").value(40));
+        long anexoId = body(r).get(0).get("id").asLong();
+
+        // Lista e baixa
+        mvc.perform(get(url).header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenAna))
+            .andExpect(status().isOk()).andExpect(jsonPath("$", hasSize(2)));
+        mvc.perform(get("/api/anexos/" + anexoId + "/arquivo").header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenAna))
+            .andExpect(status().isOk())
+            .andExpect(content().contentType("image/png"))
+            .andExpect(header().string("X-Content-Type-Options", "nosniff"));
+
+        // Outro cidadÃ£o: 404 em tudo (nÃ£o revela que existe)
+        mvc.perform(get(url).header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenBeto)).andExpect(status().isNotFound());
+        mvc.perform(multipart(url).file(foto1).header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenBeto)).andExpect(status().isNotFound());
+        mvc.perform(get("/api/anexos/" + anexoId + "/arquivo").header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenBeto)).andExpect(status().isNotFound());
+
+        // Texto renomeado para .jpg â†’ 400 com o nome do arquivo; nada Ã© gravado
+        var falsa = new MockMultipartFile("arquivos", "foto.jpg", "image/jpeg", "nÃ£o sou imagem".getBytes());
+        mvc.perform(multipart(url).file(foto1).file(falsa).header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenAna))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.erro").value(org.hamcrest.Matchers.startsWith("foto.jpg:")));
+        // ExtensÃ£o nÃ£o aceita (mesmo sendo PNG por dentro)
+        var gif = new MockMultipartFile("arquivos", "foto.gif", "image/gif", png(5, 5));
+        mvc.perform(multipart(url).file(gif).header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenAna))
+            .andExpect(status().isBadRequest());
+
+        // Limite de 5 por reclamaÃ§Ã£o: jÃ¡ tem 2; enviar 4 â†’ 400
+        var m = multipart(url);
+        for (int i = 0; i < 4; i++) m.file(new MockMultipartFile("arquivos", "f" + i + ".png", "image/png", png(10, 10)));
+        mvc.perform(m.header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenAna)).andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.erro").value("Cada reclamaÃ§Ã£o pode ter no mÃ¡ximo 5 fotos. VocÃª ainda pode enviar 3."));
+        mvc.perform(get(url).header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenAna)).andExpect(jsonPath("$", hasSize(2)));
+    }
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\test\resources\application.properties =====
+
+# ConfiguraÃ§Ã£o exclusiva dos testes: H2 em memÃ³ria (modo PostgreSQL). NÃ£o usa o banco real nem o .env.
+spring.datasource.url=jdbc:h2:mem:prefeitura;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
+spring.datasource.username=sa
+spring.datasource.password=
+spring.jpa.hibernate.ddl-auto=create-drop
+spring.jpa.open-in-view=false
+spring.sql.init.mode=always
+spring.jpa.defer-datasource-initialization=true
+app.jwt.secret=segredo-somente-para-testes-automatizados-0123456789
+app.jwt.expiracao-minutos=60
+app.cors.allowed-origins=http://localhost:5173,http://localhost:3000
+
+# Fotos: pasta temporÃ¡ria, apagada a cada execuÃ§Ã£o dos testes
+app.uploads.dir=${java.io.tmpdir}/prefeitura-conecta-test-uploads
+spring.servlet.multipart.max-file-size=5MB
+spring.servlet.multipart.max-request-size=26MB
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\src\test\resources\data.sql =====
+
+INSERT INTO categorias_problema (id,codigo_area,nome_area,codigo_tipo,nome_tipo,ativo) VALUES
+ (1,'INFRAESTRUTURA','Infraestrutura','BURACO_NA_RUA','Buraco na rua',TRUE),
+ (5,'ILUMINACAO','IluminaÃ§Ã£o pÃºblica','POSTE_APAGADO','Poste apagado',TRUE),
+ (99,'TESTE','Teste','INATIVA','Categoria inativa',FALSE);
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\backend\pom.xml =====
+
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+ xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+ <modelVersion>4.0.0</modelVersion>
+ <parent>
+  <groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId><version>3.5.7</version><relativePath/>
+ </parent>
+ <groupId>com.prefeitura</groupId><artifactId>prefeitura-conecta</artifactId><version>0.0.1-SNAPSHOT</version>
+ <name>prefeitura-conecta</name><description>Backend MVP do Prefeitura Conecta</description>
+ <properties><java.version>21</java.version></properties>
+ <dependencies>
+  <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency>
+  <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-data-jpa</artifactId></dependency>
+  <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-validation</artifactId></dependency>
+  <!-- AutenticaÃ§Ã£o: Spring Security + emissÃ£o/validaÃ§Ã£o de JWT (HS256) via Nimbus -->
+  <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-security</artifactId></dependency>
+  <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-oauth2-resource-server</artifactId></dependency>
+  <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId><scope>runtime</scope></dependency>
+  <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-test</artifactId><scope>test</scope></dependency>
+  <dependency><groupId>org.springframework.security</groupId><artifactId>spring-security-test</artifactId><scope>test</scope></dependency>
+  <!-- Banco em memÃ³ria usado apenas pelos testes automatizados (modo de compatibilidade PostgreSQL) -->
+  <dependency><groupId>com.h2database</groupId><artifactId>h2</artifactId><scope>test</scope></dependency>
+ </dependencies>
+ <build><plugins><plugin><groupId>org.springframework.boot</groupId><artifactId>spring-boot-maven-plugin</artifactId></plugin></plugins></build>
+</project>

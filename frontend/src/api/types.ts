@@ -1,8 +1,11 @@
-/** Tipos espelhando exatamente os DTOs do backend (records Java). */
+/** Tipos espelhando os DTOs do backend. */
 
-export type StatusProtocolo = 'EM_ANALISE' | 'EM_ABERTO' | 'CONCLUIDO';
+export type StatusProtocolo =
+    | 'EM_ANALISE'
+    | 'EM_TRIAGEM'
+    | 'EM_ABERTO'
+    | 'CONCLUIDO';
 
-/** CategoriaResponse */
 export interface Categoria {
   id: number;
   codigoArea: string;
@@ -11,7 +14,6 @@ export interface Categoria {
   nomeTipo: string;
 }
 
-/** UsuarioResponse */
 export interface Usuario {
   id: number;
   nome: string;
@@ -21,7 +23,6 @@ export interface Usuario {
   tipoUsuario: string;
 }
 
-/** UsuarioRequest */
 export interface CadastroRequest {
   nome: string;
   email: string;
@@ -30,25 +31,21 @@ export interface CadastroRequest {
   senha: string;
 }
 
-/** LoginRequest — login aceita CPF ou e-mail */
 export interface LoginRequest {
   login: string;
   senha: string;
 }
 
-/** LoginResponse */
 export interface LoginResponse {
   token: string;
   tipo: 'Bearer';
-  expiraEm: string; // ISO-8601 (Instant)
+  expiraEm: string;
   usuario: Usuario;
 }
 
-/** ReclamacaoRequest — o cidadão vem do token, nunca do corpo. */
 export interface ReclamacaoRequest {
   categoriaId: number;
   descricao: string;
-  /** Endereço estruturado (preenchido pelo CEP). O texto completo é montado pelo backend. */
   cep: string;
   logradouro: string;
   numero: string;
@@ -57,25 +54,21 @@ export interface ReclamacaoRequest {
   cidade: string;
   uf: string;
   referencia?: string;
-  /** Opcionais, mas sempre juntas (graus decimais). */
   latitude?: number;
   longitude?: number;
 }
 
-/** ProtocoloResponse */
 export interface Protocolo {
   id: number;
   codigo: string;
   status: StatusProtocolo;
-  criadoEm: string; // LocalDateTime sem fuso, ex.: 2026-11-15T12:00:00.123
+  criadoEm: string;
   reclamacaoId: number;
   nomeSolicitante: string;
   categoria: string;
   tipoProblema: string;
   descricao: string;
-  /** Texto completo do endereço (sempre presente). */
   endereco: string;
-  /** Endereço estruturado; null nas reclamações registradas antes da versão 2.2. */
   cep: string | null;
   logradouro: string | null;
   numero: string | null;
@@ -84,12 +77,10 @@ export interface Protocolo {
   cidade: string | null;
   uf: string | null;
   referencia: string | null;
-  /** null quando o cidadão não informou a localização exata. */
   latitude: number | null;
   longitude: number | null;
 }
 
-/** AnexoResponse — metadados de uma foto. O arquivo é baixado em `url` (com o token). */
 export interface Anexo {
   id: number;
   reclamacaoId: number;
@@ -102,8 +93,10 @@ export interface Anexo {
   url: string;
 }
 
-/** Corpo de erro padronizado do ApiExceptionHandler. */
 export interface ErroApiBody {
   erro: string;
-  detalhes?: { campo: string; mensagem: string }[];
+  detalhes?: {
+    campo: string;
+    mensagem: string;
+  }[];
 }

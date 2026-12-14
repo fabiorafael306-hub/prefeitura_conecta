@@ -1,0 +1,284 @@
+/* =========================================
+   TAREFA 1 - LOGIN E PAINEL DE CONVIDADO
+   ========================================= */
+
+/* Separador da tela de login */
+
+.auth-convidado-divider {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin: 20px 0;
+    color: #64748b;
+    font-size: 13px;
+}
+
+.auth-convidado-divider::before,
+.auth-convidado-divider::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: #e2e8f0;
+}
+
+/* Botão de acesso demonstrativo */
+
+.auth-convidado-button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    width: 100%;
+    min-height: 46px;
+    padding: 12px 16px;
+    border: 1px solid #d1d5db;
+    border-radius: 8px;
+    background: #ffffff;
+    color: #334155;
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    box-sizing: border-box;
+    transition:
+            background-color 0.2s,
+            border-color 0.2s;
+}
+
+.auth-convidado-button svg {
+    flex-shrink: 0;
+}
+
+.auth-convidado-button:hover:not(:disabled) {
+    background: #f8fafc;
+    border-color: #94a3b8;
+}
+
+.auth-convidado-button:focus-visible {
+    outline: 2px solid #2456e8;
+    outline-offset: 3px;
+}
+
+.auth-convidado-button:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.auth-convidado-nota {
+    margin: 10px 0 18px;
+    color: #64748b;
+    font-size: 12px;
+    line-height: 1.5;
+    text-align: center;
+}
+
+/* Menu lateral */
+
+.sidebar .sidebar-item-bloqueado {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.sidebar .sidebar-item-bloqueado:hover {
+    background: transparent;
+    transform: none;
+}
+
+.sidebar-item-bloqueado .fa-lock {
+    margin-left: auto;
+    font-size: 11px;
+}
+
+/* Painel demonstrativo */
+
+.painel-convidado {
+    width: 100%;
+    max-width: 1400px;
+    margin: 0 auto;
+    box-sizing: border-box;
+}
+
+.convidado-cabecalho {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 16px;
+    margin-bottom: 24px;
+}
+
+.convidado-selo {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px;
+    border: 1px solid #dbe3ef;
+    border-radius: 8px;
+    background: #ffffff;
+    color: #475569;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.convidado-aviso {
+    display: flex;
+    align-items: flex-start;
+    gap: 14px;
+    margin-bottom: 24px;
+    padding: 18px;
+    border: 1px solid #bfdbfe;
+    border-radius: 10px;
+    background: #eff6ff;
+    color: #1e40af;
+}
+
+.convidado-aviso > i {
+    margin-top: 3px;
+    font-size: 19px;
+}
+
+.convidado-aviso strong {
+    display: block;
+    margin-bottom: 5px;
+}
+
+.convidado-aviso p {
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.6;
+}
+
+.painel-convidado .status-filter-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+    margin-bottom: 24px;
+}
+
+.painel-convidado .status-filter-card {
+    cursor: default;
+    min-height: 120px;
+}
+
+.painel-convidado .status-filter-card:hover {
+    transform: none;
+}
+
+.convidado-protocolos {
+    margin-top: 24px;
+}
+
+.convidado-estado-vazio {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 48px 20px;
+    text-align: center;
+}
+
+.convidado-estado-vazio > i {
+    color: #94a3b8;
+    font-size: 42px;
+    margin-bottom: 18px;
+}
+
+.convidado-estado-vazio h3 {
+    margin: 0 0 10px;
+}
+
+.convidado-estado-vazio p {
+    max-width: 460px;
+    margin: 0 0 24px;
+    color: #64748b;
+    font-size: 14px;
+    line-height: 1.6;
+}
+
+/* Responsividade */
+
+@media (max-width: 768px) {
+
+    .painel-convidado .status-filter-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .convidado-cabecalho {
+        align-items: flex-start;
+    }
+
+    .convidado-estado-vazio {
+        padding: 32px 16px;
+    }
+
+    .auth-convidado-button {
+        font-size: 13px;
+    }
+}
+
+/* =========================================
+   TAREFA 2 - STATUS EM ANALISE
+   ========================================= */
+
+:root {
+    --accent-analise: #6d28d9;
+    --accent-analise-fim: #8b5cf6;
+}
+
+/* Badge do novo status */
+
+.badge-status.badge-analise {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background-color: #f3e8ff;
+    color: #6b21a8;
+    border: 1px solid #d8b4fe;
+}
+
+/* Quatro cards no painel administrativo
+   e no painel do convidado */
+
+.admin-pagina .status-filter-grid,
+.painel-convidado .status-filter-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 16px;
+}
+
+.admin-pagina .status-filter-card,
+.painel-convidado .status-filter-card {
+    min-width: 0;
+}
+
+/* Filtros do painel do cidadão:
+   Todos + quatro status */
+
+.mvp-status-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+/* Responsividade */
+
+@media (max-width: 1024px) {
+
+    .admin-pagina .status-filter-grid,
+    .painel-convidado .status-filter-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .mvp-status-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+}
+
+@media (max-width: 560px) {
+
+    .admin-pagina .status-filter-grid,
+    .painel-convidado .status-filter-grid,
+    .mvp-status-grid {
+        grid-template-columns: 1fr;
+    }
+
+}

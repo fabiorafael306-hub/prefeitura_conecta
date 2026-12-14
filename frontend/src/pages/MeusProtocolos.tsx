@@ -8,8 +8,30 @@ import { Aviso } from '../components/Aviso';
 import { Carregando } from '../components/Carregando';
 import { SeloStatus } from '../components/SeloStatus';
 import { formatarData, ORDEM_STATUS, STATUS_INFO } from '../utils/format';
+import { PainelConvidado } from '../components/PainelConvidado';
 
-export function MeusProtocolos({ painel = false }: { painel?: boolean }) {
+export function MeusProtocolos({
+                                 painel = false
+                               }: {
+  painel?: boolean
+}) {
+
+  const { usuario } = useAuth();
+
+  if (usuario?.tipoUsuario === 'CONVIDADO') {
+    return <PainelConvidado painel={painel} />;
+  }
+
+  return <MeusProtocolosCidadao painel={painel} />;
+}
+
+function MeusProtocolosCidadao({
+                                 painel = false
+                               }: {
+  painel?: boolean
+}) {
+
+
   const { usuario } = useAuth();
   const navigate = useNavigate();
   const [lista, setLista] = useState<Protocolo[] | null>(null);

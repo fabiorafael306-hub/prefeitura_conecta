@@ -1,0 +1,5057 @@
+﻿
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\api\admin.ts =====
+
+import { request } from './client';
+import type { StatusProtocolo, Protocolo } from './types';
+export interface ProtocoloAdmin extends Pick<Protocolo, 'id' | 'codigo' | 'status' | 'criadoEm' | 'nomeSolicitante' | 'categoria' | 'tipoProblema' | 'descricao' | 'endereco'> {
+  diasAguardando: number;
+  aguardandoHaMaisDeSeteDias: boolean;
+}
+export interface DashboardAdmin {
+  totalProtocolos: number; emAnalise: number; emAberto: number; concluidos: number;
+  aguardandoHaMaisDeSeteDias: number;
+  porCategoria: { categoria: string; quantidade: number }[];
+}
+export interface PaginaAdmin { content: ProtocoloAdmin[]; totalPages: number; totalElements: number; number: number; }
+export const adminApi = {
+  dashboard: (signal?: AbortSignal) => request<DashboardAdmin>('/api/admin/dashboard', { signal }),
+  listar: (filtros: Record<string, string>, pagina: number, signal?: AbortSignal) => {
+    const q = new URLSearchParams({ pagina: String(pagina), tamanho: '20' });
+    Object.entries(filtros).forEach(([k,v]) => { if (v.trim()) q.set(k,v.trim()); });
+    return request<PaginaAdmin>(`/api/admin/protocolos?${q}`, { signal });
+  },
+  atualizar: (id: number, status: StatusProtocolo) => request<ProtocoloAdmin>(`/api/admin/protocolos/${id}/status`, { method: 'PATCH', body: { status } }),
+};
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\api\anexos.ts =====
+
+import { request, requestBlob } from './client';
+import type { Anexo } from './types';
+
+/** Envio de fotos pode demorar mais que as demais chamadas (atÃ© 5 fotos de 5 MB). */
+const TIMEOUT_ENVIO_MS = 120000;
+
+export const anexosApi = {
+  /** POST /api/reclamacoes/{id}/anexos â€” multipart, campo "arquivos". Tudo ou nada. */
+  enviar: (reclamacaoId: number, arquivos: File[]) => {
+    const dados = new FormData();
+    arquivos.forEach((a) => dados.append('arquivos', a, a.name));
+    return request<Anexo[]>(`/api/reclamacoes/${reclamacaoId}/anexos`, { method: 'POST', formData: dados, timeoutMs: TIMEOUT_ENVIO_MS });
+  },
+  /** GET /api/reclamacoes/{id}/anexos */
+  listar: (reclamacaoId: number, signal?: AbortSignal) => request<Anexo[]>(`/api/reclamacoes/${reclamacaoId}/anexos`, { signal }),
+  /** GET /api/anexos/{id}/arquivo â€” devolve a imagem (Blob) para exibir com URL.createObjectURL. */
+  baixar: (anexo: Pick<Anexo, 'url'>, signal?: AbortSignal) => requestBlob(anexo.url, { signal }),
+};
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\api\auth.ts =====
+
+import { request } from './client';
+import type { CadastroRequest, LoginRequest, LoginResponse, Usuario } from './types';
+
+export const authApi = {
+  /** POST /api/usuarios â€” pÃºblico */
+  cadastrar: (dados: CadastroRequest) => request<Usuario>('/api/usuarios', { method: 'POST', body: dados, publica: true }),
+  /** POST /api/auth/login â€” pÃºblico */
+  login: (dados: LoginRequest) => request<LoginResponse>('/api/auth/login', { method: 'POST', body: dados, publica: true }),
+  /** GET /api/auth/me â€” autenticado */
+  me: () => request<Usuario>('/api/auth/me'),
+};
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\api\catalogo.ts =====
+
+import { request } from './client';
+import type { Categoria } from './types';
+
+export interface AreaComTipos {
+  codigoArea: string;
+  nomeArea: string;
+  tipos: Categoria[];
+}
+
+export const catalogoApi = {
+  /** GET /api/catalogo/categorias â€” pÃºblico, sÃ³ categorias ativas */
+  listar: (signal?: AbortSignal) => request<Categoria[]>('/api/catalogo/categorias', { publica: true, signal }),
+};
+
+/** Agrupa a lista plana do backend por Ã¡rea, preservando a ordem recebida. Apenas apresentaÃ§Ã£o. */
+export function agruparPorArea(categorias: Categoria[]): AreaComTipos[] {
+  const mapa = new Map<string, AreaComTipos>();
+  for (const c of categorias) {
+    let area = mapa.get(c.codigoArea);
+    if (!area) {
+      area = { codigoArea: c.codigoArea, nomeArea: c.nomeArea, tipos: [] };
+      mapa.set(c.codigoArea, area);
+    }
+    area.tipos.push(c);
+  }
+  return [...mapa.values()];
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\api\cep.test.ts =====
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { buscarCep, CepNaoEncontrado, ConsultaCepIndisponivel } from './cep';
+
+const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+afterEach(() => vi.restoreAllMocks());
+
+describe('buscarCep (ViaCEP)', () => {
+  it('limpa a mÃ¡scara, consulta o ViaCEP e converte os campos', async () => {
+    const f = vi.spyOn(globalThis, 'fetch').mockResolvedValue(ok({
+      cep: '01001-000', logradouro: 'PraÃ§a da SÃ©', complemento: 'lado Ã­mpar', bairro: 'SÃ©', localidade: 'SÃ£o Paulo', uf: 'SP',
+    }));
+    await expect(buscarCep('01001-000')).resolves.toEqual({
+      cep: '01001000', logradouro: 'PraÃ§a da SÃ©', complemento: 'lado Ã­mpar', bairro: 'SÃ©', cidade: 'SÃ£o Paulo', uf: 'SP',
+    });
+    expect(String(f.mock.calls[0][0])).toBe('https://viacep.com.br/ws/01001000/json/');
+  });
+  it('trata "erro": true e "erro": "true" como CEP nÃ£o encontrado', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(ok({ erro: true }));
+    await expect(buscarCep('99999999')).rejects.toBeInstanceOf(CepNaoEncontrado);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(ok({ erro: 'true' }));
+    await expect(buscarCep('99999999')).rejects.toBeInstanceOf(CepNaoEncontrado);
+  });
+  it('nÃ£o consulta CEP com menos de 8 dÃ­gitos e trata 400 como nÃ£o encontrado', async () => {
+    const f = vi.spyOn(globalThis, 'fetch');
+    await expect(buscarCep('0100')).rejects.toBeInstanceOf(CepNaoEncontrado);
+    expect(f).not.toHaveBeenCalled();
+    f.mockResolvedValueOnce(new Response('', { status: 400 }));
+    await expect(buscarCep('01001000')).rejects.toBeInstanceOf(CepNaoEncontrado);
+  });
+  it('falha de rede ou erro do servidor viram "consulta indisponÃ­vel"', async () => {
+    vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await expect(buscarCep('01001000')).rejects.toBeInstanceOf(ConsultaCepIndisponivel);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response('', { status: 502 }));
+    await expect(buscarCep('01001000')).rejects.toBeInstanceOf(ConsultaCepIndisponivel);
+  });
+  it('CEP geral de cidade vem sem rua', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(ok({ cep: '95670-000', logradouro: '', bairro: '', localidade: 'Gramado', uf: 'RS' }));
+    const r = await buscarCep('95670000');
+    expect(r.logradouro).toBe('');
+    expect(r.cidade).toBe('Gramado');
+  });
+});
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\api\cep.ts =====
+
+import { config } from '../config';
+import { somenteDigitos } from '../utils/format';
+
+/**
+ * Consulta de CEP no ViaCEP (gratuito, sem chave). ServiÃ§o externo, por isso fica isolado aqui na camada de API.
+ * Formato aceito pelo ViaCEP: 8 dÃ­gitos. CEP vÃ¡lido mas inexistente â†’ HTTP 200 com { "erro": true } (Ã s vezes "true").
+ */
+
+export interface EnderecoCep {
+  cep: string;          // 8 dÃ­gitos
+  logradouro: string;   // vazio em CEPs gerais de cidade (cidades pequenas)
+  complemento: string;
+  bairro: string;
+  cidade: string;
+  uf: string;
+}
+
+/** CEP com formato vÃ¡lido, mas que nÃ£o existe na base dos Correios. */
+export class CepNaoEncontrado extends Error {
+  constructor() { super('CEP nÃ£o encontrado. Confira o nÃºmero ou preencha o endereÃ§o manualmente.'); this.name = 'CepNaoEncontrado'; }
+}
+
+/** ServiÃ§o indisponÃ­vel (rede, timeout, erro do servidor). */
+export class ConsultaCepIndisponivel extends Error {
+  constructor() { super('NÃ£o foi possÃ­vel consultar o CEP agora. Preencha o endereÃ§o manualmente.'); this.name = 'ConsultaCepIndisponivel'; }
+}
+
+const TIMEOUT_MS = 8000;
+
+interface RespostaViaCep {
+  cep?: string; logradouro?: string; complemento?: string; bairro?: string; localidade?: string; uf?: string;
+  erro?: boolean | string;
+}
+
+export async function buscarCep(cepDigitado: string, signal?: AbortSignal): Promise<EnderecoCep> {
+  const cep = somenteDigitos(cepDigitado);
+  if (cep.length !== 8) throw new CepNaoEncontrado();
+
+  const controle = new AbortController();
+  const timer = setTimeout(() => controle.abort(), TIMEOUT_MS);
+  const repassar = () => controle.abort();
+  signal?.addEventListener('abort', repassar);
+  try {
+    const res = await fetch(`${config.viaCepUrl}/ws/${cep}/json/`, { headers: { Accept: 'application/json' }, signal: controle.signal });
+    if (res.status === 400) throw new CepNaoEncontrado();
+    if (!res.ok) throw new ConsultaCepIndisponivel();
+    const d = (await res.json()) as RespostaViaCep;
+    if (d.erro === true || d.erro === 'true') throw new CepNaoEncontrado();
+    return {
+      cep,
+      logradouro: d.logradouro ?? '',
+      complemento: d.complemento ?? '',
+      bairro: d.bairro ?? '',
+      cidade: d.localidade ?? '',
+      uf: (d.uf ?? '').toUpperCase(),
+    };
+  } catch (e) {
+    if (e instanceof CepNaoEncontrado || e instanceof ConsultaCepIndisponivel) throw e;
+    if (signal?.aborted) throw e; // cancelado pela tela (o CEP mudou): o chamador ignora
+    throw new ConsultaCepIndisponivel();
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', repassar);
+  }
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\api\client.test.ts =====
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ApiError, request, requestBlob, setUnauthorizedHandler, TIMEOUT_MS, toApiError, tokenStorage } from './client';
+import { agruparPorArea } from './catalogo';
+import { formatarCpf, parseDataBackend } from '../utils/format';
+
+const resposta = (status: number, body?: unknown) =>
+  new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); tokenStorage.clear(); setUnauthorizedHandler(null); });
+
+describe('toApiError', () => {
+  it('converte o erro de validaÃ§Ã£o do backend em erros por campo', async () => {
+    const e = await toApiError(resposta(400, { erro: 'Dados invÃ¡lidos', detalhes: [
+      { campo: 'cpf', mensagem: 'CPF invÃ¡lido.' }, { campo: 'cpf', mensagem: 'CPF deve conter 11 nÃºmeros' },
+      { campo: 'email', mensagem: 'E-mail invÃ¡lido.' }] }));
+    expect(e.status).toBe(400);
+    expect(e.campos).toEqual({ cpf: 'CPF invÃ¡lido.', email: 'E-mail invÃ¡lido.' });
+  });
+  it('5xx sem JSON (proxy sem backend) vira "nÃ£o foi possÃ­vel falar com o servidor"', async () => {
+    const e = await toApiError(new Response('', { status: 500 }));
+    expect(e.status).toBe(0);
+    expect(e.message).toMatch(/falar com o servidor/);
+  });
+  it('500 com JSON do backend mantÃ©m a mensagem do backend', async () => {
+    const e = await toApiError(resposta(500, { erro: 'Erro interno. Tente novamente mais tarde.' }));
+    expect(e.message).toBe('Erro interno. Tente novamente mais tarde.');
+  });
+});
+
+describe('request', () => {
+  it('envia o token no header Authorization e JSON no corpo', async () => {
+    tokenStorage.set('abc');
+    const f = vi.spyOn(globalThis, 'fetch').mockResolvedValue(resposta(201, { id: 1 }));
+    await request('/api/reclamacoes', { method: 'POST', body: { categoriaId: 1 } });
+    const [, init] = f.mock.calls[0];
+    expect((init!.headers as Record<string, string>).Authorization).toBe('Bearer abc');
+    expect(init!.body).toBe('{"categoriaId":1}');
+  });
+  it('chama o handler de sessÃ£o expirada em 401 de rota autenticada, mas nÃ£o em rota pÃºblica', async () => {
+    const handler = vi.fn();
+    setUnauthorizedHandler(handler);
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => resposta(401, { erro: 'FaÃ§a login para continuar.' }));
+    await expect(request('/api/protocolos/meus')).rejects.toBeInstanceOf(ApiError);
+    expect(handler).toHaveBeenCalledTimes(1);
+    await expect(request('/api/auth/login', { method: 'POST', body: {}, publica: true })).rejects.toThrow('FaÃ§a login para continuar.');
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+  it('cancela a requisiÃ§Ã£o apÃ³s o tempo limite em vez de carregar para sempre', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(globalThis, 'fetch').mockImplementation((_url, init) => new Promise((_ok, falha) => {
+      init!.signal!.addEventListener('abort', () => falha(new DOMException('aborted', 'AbortError')));
+    }));
+    const p = request('/api/usuarios', { method: 'POST', body: {}, publica: true });
+    const verificacao = expect(p).rejects.toThrow(/demorou demais/);
+    await vi.advanceTimersByTimeAsync(TIMEOUT_MS + 1);
+    await verificacao;
+  });
+  it('envia FormData sem forÃ§ar Content-Type (o navegador define o multipart)', async () => {
+    tokenStorage.set('abc');
+    const f = vi.spyOn(globalThis, 'fetch').mockResolvedValue(resposta(201, []));
+    const dados = new FormData();
+    dados.append('arquivos', new File([new Uint8Array(3)], 'a.png', { type: 'image/png' }));
+    await request('/api/reclamacoes/1/anexos', { method: 'POST', formData: dados });
+    const [, init] = f.mock.calls[0];
+    const headers = init!.headers as Record<string, string>;
+    expect(headers['Content-Type']).toBeUndefined();
+    expect(headers.Authorization).toBe('Bearer abc');
+    expect(init!.body).toBe(dados);
+  });
+  it('baixa imagem protegida como Blob enviando o token', async () => {
+    tokenStorage.set('abc');
+    const f = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'Content-Type': 'image/png' } }));
+    const blob = await requestBlob('/api/anexos/7/arquivo');
+    expect(blob.size).toBe(3);
+    expect((f.mock.calls[0][1]!.headers as Record<string, string>).Authorization).toBe('Bearer abc');
+  });
+  it('transforma falha de rede em ApiError com status 0', async () => {
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Failed to fetch'));
+    await expect(request('/api/catalogo/categorias')).rejects.toMatchObject({ status: 0 });
+  });
+});
+
+describe('apresentaÃ§Ã£o', () => {
+  it('agrupa categorias por Ã¡rea mantendo a ordem do backend', () => {
+    const g = agruparPorArea([
+      { id: 5, codigoArea: 'ILUMINACAO', nomeArea: 'IluminaÃ§Ã£o pÃºblica', codigoTipo: 'A', nomeTipo: 'Poste apagado' },
+      { id: 1, codigoArea: 'INFRAESTRUTURA', nomeArea: 'Infraestrutura', codigoTipo: 'B', nomeTipo: 'Buraco na rua' },
+      { id: 6, codigoArea: 'ILUMINACAO', nomeArea: 'IluminaÃ§Ã£o pÃºblica', codigoTipo: 'C', nomeTipo: 'LÃ¢mpada quebrada' },
+    ]);
+    expect(g.map((a) => a.codigoArea)).toEqual(['ILUMINACAO', 'INFRAESTRUTURA']);
+    expect(g[0].tipos.map((t) => t.id)).toEqual([5, 6]);
+  });
+  it('formata CPF e lÃª LocalDateTime com microssegundos', () => {
+    expect(formatarCpf('52998224725')).toBe('529.982.247-25');
+    expect(parseDataBackend('2026-11-15T12:30:00.123456').getMinutes()).toBe(30);
+  });
+});
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\api\client.ts =====
+
+import type { ErroApiBody } from './types';
+
+/**
+ * Cliente HTTP Ãºnico da aplicaÃ§Ã£o. Componentes NÃƒO chamam fetch diretamente:
+ * usam as funÃ§Ãµes dos mÃ³dulos em src/api/*, que passam por aqui.
+ */
+
+const BASE_URL = (import.meta.env.VITE_API_URL ?? '').replace(/\/$/, '');
+const TOKEN_KEY = 'pc.token';
+/** Sem resposta nesse tempo, a requisiÃ§Ã£o Ã© cancelada e o usuÃ¡rio recebe uma mensagem (em vez de carregar para sempre). */
+export const TIMEOUT_MS = 20000;
+const MSG_SEM_SERVIDOR = 'NÃ£o foi possÃ­vel falar com o servidor. Verifique sua internet ou se o sistema (backend) estÃ¡ no ar.';
+
+/** Erro normalizado: status HTTP + mensagem pronta para o usuÃ¡rio + erros por campo. */
+export class ApiError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+    public readonly campos: Record<string, string> = {},
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
+// --- Token ---------------------------------------------------------------
+// sessionStorage: o token some ao fechar a aba (menor janela de exposiÃ§Ã£o que localStorage).
+export const tokenStorage = {
+  get: (): string | null => {
+    try { return sessionStorage.getItem(TOKEN_KEY); } catch { return null; }
+  },
+  set: (t: string) => { try { sessionStorage.setItem(TOKEN_KEY, t); } catch { /* sem storage */ } },
+  clear: () => { try { sessionStorage.removeItem(TOKEN_KEY); } catch { /* sem storage */ } },
+};
+
+// Chamado quando o backend responde 401 numa rota autenticada (token expirado/invÃ¡lido).
+let onUnauthorized: (() => void) | null = null;
+export function setUnauthorizedHandler(fn: (() => void) | null) { onUnauthorized = fn; }
+
+const MENSAGENS_PADRAO: Record<number, string> = {
+  400: 'Confira os dados informados.',
+  401: 'Sua sessÃ£o expirou. Entre novamente.',
+  403: 'VocÃª nÃ£o tem permissÃ£o para acessar este conteÃºdo.',
+  404: 'NÃ£o encontramos o que vocÃª procurou.',
+  409: 'JÃ¡ existe um registro com esses dados.',
+  413: 'Arquivo grande demais. Cada foto pode ter no mÃ¡ximo 5 MB.',
+  500: 'O sistema estÃ¡ com problemas. Tente novamente em alguns minutos.',
+};
+
+/** Converte uma resposta de erro do backend em ApiError. Exportada para testes. */
+export async function toApiError(res: Response): Promise<ApiError> {
+  let body: Partial<ErroApiBody> = {};
+  let ehJson = true;
+  try { body = await res.json(); } catch { ehJson = false; /* corpo vazio ou nÃ£o-JSON (ex.: proxy) */ }
+  // 5xx sem o JSON padrÃ£o do backend = a resposta veio do proxy/gateway, ou seja, o backend nÃ£o respondeu.
+  if (!ehJson && res.status >= 500) return new ApiError(0, MSG_SEM_SERVIDOR);
+  const campos: Record<string, string> = {};
+  for (const d of body.detalhes ?? []) {
+    // MantÃ©m a primeira mensagem de cada campo (o backend pode mandar mais de uma).
+    if (!campos[d.campo]) campos[d.campo] = d.mensagem;
+  }
+  const msg = body.erro || MENSAGENS_PADRAO[res.status] || MENSAGENS_PADRAO[res.status >= 500 ? 500 : 400];
+  return new ApiError(res.status, msg, campos);
+}
+
+interface RequestOptions {
+  method?: 'GET' | 'POST' | 'PATCH';
+  /** Corpo JSON. Para arquivos, use formData. */
+  body?: unknown;
+  formData?: FormData;
+  /** Rota pÃºblica (cadastro, login, catÃ¡logo): nÃ£o dispara logout em 401. */
+  publica?: boolean;
+  signal?: AbortSignal;
+  /** Tempo limite prÃ³prio (ex.: envio de fotos, que demora mais). PadrÃ£o: TIMEOUT_MS. */
+  timeoutMs?: number;
+}
+
+/** Faz a requisiÃ§Ã£o com token, tempo limite e tratamento de erro padronizado. Devolve a Response OK. */
+async function executar(path: string, opts: RequestOptions, accept: string): Promise<Response> {
+  const headers: Record<string, string> = { Accept: accept };
+  if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+  const token = tokenStorage.get();
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  // Cancela por tempo limite OU quando o componente pede (opts.signal, ex.: saiu da tela).
+  const controle = new AbortController();
+  let estourou = false;
+  const timer = setTimeout(() => { estourou = true; controle.abort(); }, opts.timeoutMs ?? TIMEOUT_MS);
+  const repassarCancelamento = () => controle.abort();
+  opts.signal?.addEventListener('abort', repassarCancelamento);
+
+  let res: Response;
+  try {
+    res = await fetch(`${BASE_URL}${path}`, {
+      method: opts.method ?? 'GET',
+      headers,
+      body: opts.formData ?? (opts.body !== undefined ? JSON.stringify(opts.body) : undefined),
+      signal: controle.signal,
+    });
+  } catch (e) {
+    if (estourou) throw new ApiError(0, 'O servidor demorou demais para responder. Tente novamente em instantes.');
+    if ((e as Error).name === 'AbortError') throw e;
+    throw new ApiError(0, MSG_SEM_SERVIDOR);
+  } finally {
+    clearTimeout(timer);
+    opts.signal?.removeEventListener('abort', repassarCancelamento);
+  }
+
+  if (!res.ok) {
+    const err = await toApiError(res);
+    if (res.status === 401 && !opts.publica) onUnauthorized?.();
+    throw err;
+  }
+  return res;
+}
+
+export async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
+  const res = await executar(path, opts, 'application/json');
+  if (res.status === 204) return undefined as T;
+  return res.json() as Promise<T>;
+}
+
+/** Baixa um arquivo protegido (ex.: foto), enviando o token. <img src> nÃ£o consegue mandar o token sozinho. */
+export async function requestBlob(path: string, opts: RequestOptions = {}): Promise<Blob> {
+  const res = await executar(path, opts, '*/*');
+  return res.blob();
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\api\geocodificacao.test.ts =====
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { buscarCoordenadasPorEndereco } from './geocodificacao';
+
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+const lista = (itens: unknown[]) => new Response(JSON.stringify(itens), { status: 200 });
+const end = { logradouro: 'PraÃ§a da SÃ©', numero: '100', cidade: 'SÃ£o Paulo', uf: 'SP' };
+
+describe('buscarCoordenadasPorEndereco (Nominatim)', () => {
+  it('busca com nÃºmero e devolve as coordenadas', async () => {
+    const f = vi.spyOn(globalThis, 'fetch').mockResolvedValue(lista([{ lat: '-23.55', lon: '-46.63' }]));
+    await expect(buscarCoordenadasPorEndereco(end)).resolves.toEqual({ latitude: -23.55, longitude: -46.63 });
+    const url = new URL(String(f.mock.calls[0][0]));
+    expect(url.pathname).toBe('/search');
+    expect(url.searchParams.get('street')).toBe('100 PraÃ§a da SÃ©');
+    expect(url.searchParams.get('city')).toBe('SÃ£o Paulo');
+    expect(url.searchParams.get('countrycodes')).toBe('br');
+  }, 10000);
+  it('se nÃ£o achar com o nÃºmero, tenta sÃ³ pela rua', async () => {
+    const f = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(lista([])).mockResolvedValueOnce(lista([{ lat: '1', lon: '2' }]));
+    await expect(buscarCoordenadasPorEndereco(end)).resolves.toEqual({ latitude: 1, longitude: 2 });
+    expect(new URL(String(f.mock.calls[1][0])).searchParams.get('street')).toBe('PraÃ§a da SÃ©');
+  }, 10000);
+  it('"S/N" vai direto para a busca pela rua; falha de rede devolve null', async () => {
+    const f = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Failed to fetch'));
+    await expect(buscarCoordenadasPorEndereco({ ...end, numero: 'S/N' })).resolves.toBeNull();
+    expect(f).toHaveBeenCalledTimes(1);
+  }, 10000);
+  it('respeita o limite de 1 consulta por segundo', async () => {
+    vi.useFakeTimers();
+    const f = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => lista([]));
+    await vi.advanceTimersByTimeAsync(2000);
+    const p = buscarCoordenadasPorEndereco(end); // com nÃºmero: 2 consultas (com e sem nÃºmero)
+    await vi.advanceTimersByTimeAsync(500);
+    expect(f).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(700);
+    await p;
+    expect(f).toHaveBeenCalledTimes(2);
+  });
+});
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\api\geocodificacao.ts =====
+
+import { config } from '../config';
+import type { Coordenadas } from '../utils/geo';
+
+/**
+ * GeocodificaÃ§Ã£o (endereÃ§o â†’ coordenadas) com o Nominatim, do OpenStreetMap.
+ * Usada para levar o mapa atÃ© a rua informada pelo CEP; o cidadÃ£o entÃ£o clica no ponto exato.
+ *
+ * PolÃ­tica de uso do servidor pÃºblico: no mÃ¡ximo 1 requisiÃ§Ã£o por segundo e sem uso em massa.
+ * Por isso as consultas sÃ£o espaÃ§adas (INTERVALO_MS) e a tela sÃ³ consulta quando o endereÃ§o para de mudar.
+ */
+
+const INTERVALO_MS = 1100;
+const TIMEOUT_MS = 10000;
+let ultimaConsulta = 0;
+
+export interface EnderecoParaMapa {
+  logradouro: string;
+  numero: string;
+  cidade: string;
+  uf: string;
+}
+
+async function aguardarVez(signal?: AbortSignal) {
+  const espera = ultimaConsulta + INTERVALO_MS - Date.now();
+  if (espera > 0) {
+    await new Promise<void>((ok, falha) => {
+      const t = setTimeout(ok, espera);
+      signal?.addEventListener('abort', () => { clearTimeout(t); falha(new DOMException('cancelado', 'AbortError')); });
+    });
+  }
+  ultimaConsulta = Date.now();
+}
+
+async function consultar(params: Record<string, string>, signal?: AbortSignal): Promise<Coordenadas | null> {
+  await aguardarVez(signal);
+  const query = new URLSearchParams({ format: 'jsonv2', limit: '1', countrycodes: 'br', 'accept-language': 'pt-BR', ...params });
+  const controle = new AbortController();
+  const timer = setTimeout(() => controle.abort(), TIMEOUT_MS);
+  const repassar = () => controle.abort();
+  signal?.addEventListener('abort', repassar);
+  try {
+    const res = await fetch(`${config.nominatimUrl}/search?${query}`, { headers: { Accept: 'application/json' }, signal: controle.signal });
+    if (!res.ok) return null;
+    const lista = (await res.json()) as { lat?: string; lon?: string }[];
+    const lat = Number(lista[0]?.lat); const lon = Number(lista[0]?.lon);
+    return Number.isFinite(lat) && Number.isFinite(lon) && lista.length > 0 ? { latitude: lat, longitude: lon } : null;
+  } catch (e) {
+    if (signal?.aborted) throw e; // cancelado pela tela: o chamador ignora
+    return null; // rede/timeout: recurso opcional, falha em silÃªncio
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', repassar);
+  }
+}
+
+/**
+ * Coordenadas aproximadas do endereÃ§o. Tenta com o nÃºmero; se o OSM nÃ£o tiver a numeraÃ§Ã£o da rua,
+ * tenta sÃ³ pela rua. Devolve null se nÃ£o achar (o mapa abre no centro configurado da cidade).
+ */
+export async function buscarCoordenadasPorEndereco(e: EnderecoParaMapa, signal?: AbortSignal): Promise<Coordenadas | null> {
+  const base = { city: e.cidade, state: e.uf, country: 'Brasil' };
+  const numero = /^\d+/.exec(e.numero.trim())?.[0];
+  if (numero) {
+    const comNumero = await consultar({ ...base, street: `${numero} ${e.logradouro}` }, signal);
+    if (comNumero) return comNumero;
+  }
+  return consultar({ ...base, street: e.logradouro }, signal);
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\api\protocolos.ts =====
+
+import { request } from './client';
+import type { Protocolo, ReclamacaoRequest } from './types';
+
+export const protocolosApi = {
+  /** POST /api/reclamacoes â€” registra e devolve o protocolo gerado (201) */
+  registrarReclamacao: (dados: ReclamacaoRequest) =>
+    request<Protocolo>('/api/reclamacoes', { method: 'POST', body: dados }),
+  /** GET /api/protocolos/usuario/{usuarioId} â€” o backend sÃ³ aceita o id do prÃ³prio token */
+  listarDoUsuario: (usuarioId: number, signal?: AbortSignal) =>
+    request<Protocolo[]>(`/api/protocolos/usuario/${usuarioId}`, { signal }),
+  /** GET /api/protocolos/{id} */
+  buscarPorId: (id: number, signal?: AbortSignal) => request<Protocolo>(`/api/protocolos/${id}`, { signal }),
+  /** GET /api/protocolos/codigo/{codigo} */
+  buscarPorCodigo: (codigo: string) =>
+    request<Protocolo>(`/api/protocolos/codigo/${encodeURIComponent(codigo.trim())}`),
+};
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\api\types.ts =====
+
+/** Tipos espelhando exatamente os DTOs do backend (records Java). */
+
+export type StatusProtocolo = 'EM_ANALISE' | 'EM_ABERTO' | 'CONCLUIDO';
+
+/** CategoriaResponse */
+export interface Categoria {
+  id: number;
+  codigoArea: string;
+  nomeArea: string;
+  codigoTipo: string;
+  nomeTipo: string;
+}
+
+/** UsuarioResponse */
+export interface Usuario {
+  id: number;
+  nome: string;
+  email: string;
+  cpf: string;
+  endereco: string | null;
+  tipoUsuario: string;
+}
+
+/** UsuarioRequest */
+export interface CadastroRequest {
+  nome: string;
+  email: string;
+  cpf: string;
+  endereco?: string;
+  senha: string;
+}
+
+/** LoginRequest â€” login aceita CPF ou e-mail */
+export interface LoginRequest {
+  login: string;
+  senha: string;
+}
+
+/** LoginResponse */
+export interface LoginResponse {
+  token: string;
+  tipo: 'Bearer';
+  expiraEm: string; // ISO-8601 (Instant)
+  usuario: Usuario;
+}
+
+/** ReclamacaoRequest â€” o cidadÃ£o vem do token, nunca do corpo. */
+export interface ReclamacaoRequest {
+  categoriaId: number;
+  descricao: string;
+  /** EndereÃ§o estruturado (preenchido pelo CEP). O texto completo Ã© montado pelo backend. */
+  cep: string;
+  logradouro: string;
+  numero: string;
+  complemento?: string;
+  bairro: string;
+  cidade: string;
+  uf: string;
+  referencia?: string;
+  /** Opcionais, mas sempre juntas (graus decimais). */
+  latitude?: number;
+  longitude?: number;
+}
+
+/** ProtocoloResponse */
+export interface Protocolo {
+  id: number;
+  codigo: string;
+  status: StatusProtocolo;
+  criadoEm: string; // LocalDateTime sem fuso, ex.: 2026-11-15T12:00:00.123
+  reclamacaoId: number;
+  nomeSolicitante: string;
+  categoria: string;
+  tipoProblema: string;
+  descricao: string;
+  /** Texto completo do endereÃ§o (sempre presente). */
+  endereco: string;
+  /** EndereÃ§o estruturado; null nas reclamaÃ§Ãµes registradas antes da versÃ£o 2.2. */
+  cep: string | null;
+  logradouro: string | null;
+  numero: string | null;
+  complemento: string | null;
+  bairro: string | null;
+  cidade: string | null;
+  uf: string | null;
+  referencia: string | null;
+  /** null quando o cidadÃ£o nÃ£o informou a localizaÃ§Ã£o exata. */
+  latitude: number | null;
+  longitude: number | null;
+}
+
+/** AnexoResponse â€” metadados de uma foto. O arquivo Ã© baixado em `url` (com o token). */
+export interface Anexo {
+  id: number;
+  reclamacaoId: number;
+  nomeOriginal: string;
+  tipoConteudo: 'image/jpeg' | 'image/png';
+  tamanhoBytes: number;
+  largura: number;
+  altura: number;
+  criadoEm: string;
+  url: string;
+}
+
+/** Corpo de erro padronizado do ApiExceptionHandler. */
+export interface ErroApiBody {
+  erro: string;
+  detalhes?: { campo: string; mensagem: string }[];
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\auth\AuthContext.tsx =====
+
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { authApi } from '../api/auth';
+import { setUnauthorizedHandler, tokenStorage } from '../api/client';
+import type { Usuario } from '../api/types';
+
+interface AuthState {
+  usuario: Usuario | null;
+  carregando: boolean;
+  /** true quando o logout foi causado por token expirado/invÃ¡lido (para avisar na tela de login). */
+  sessaoExpirada: boolean;
+  entrar: (login: string, senha: string) => Promise<void>;
+  sair: () => void;
+}
+
+const AuthContext = createContext<AuthState | null>(null);
+
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const [usuario, setUsuario] = useState<Usuario | null>(null);
+  const [carregando, setCarregando] = useState(true);
+  const [sessaoExpirada, setSessaoExpirada] = useState(false);
+
+  const sair = useCallback(() => {
+    tokenStorage.clear();
+    setUsuario(null);
+  }, []);
+
+  // Qualquer 401 em rota autenticada derruba a sessÃ£o.
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      tokenStorage.clear();
+      setUsuario(null);
+      setSessaoExpirada(true);
+    });
+    return () => setUnauthorizedHandler(null);
+  }, []);
+
+  // Ao abrir/recarregar a pÃ¡gina, revalida o token salvo com o backend (fonte da verdade).
+  useEffect(() => {
+    if (!tokenStorage.get()) { setCarregando(false); return; }
+    authApi.me()
+      .then(setUsuario)
+      .catch(() => tokenStorage.clear())
+      .finally(() => setCarregando(false));
+  }, []);
+
+  const entrar = useCallback(async (login: string, senha: string) => {
+    const r = await authApi.login({ login, senha });
+    tokenStorage.set(r.token);
+    setSessaoExpirada(false);
+    setUsuario(r.usuario);
+  }, []);
+
+  const value = useMemo(() => ({ usuario, carregando, sessaoExpirada, entrar, sair }), [usuario, carregando, sessaoExpirada, entrar, sair]);
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+}
+
+export function useAuth(): AuthState {
+  const ctx = useContext(AuthContext);
+  if (!ctx) throw new Error('useAuth deve ser usado dentro de <AuthProvider>.');
+  return ctx;
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\auth\rotas.tsx =====
+
+import { Navigate, Outlet, useLocation } from 'react-router-dom';
+import { useAuth } from './AuthContext';
+import { Carregando } from '../components/Carregando';
+
+/** SÃ³ renderiza as rotas filhas com cidadÃ£o autenticado. A proteÃ§Ã£o real estÃ¡ no backend. */
+export function RotaProtegida() {
+  const { usuario, carregando } = useAuth();
+  const location = useLocation();
+  if (carregando) return <Carregando texto="Verificando sua sessÃ£oâ€¦" />;
+  if (!usuario) return <Navigate to="/entrar" replace state={{ de: location.pathname }} />;
+  return <Outlet />;
+}
+
+/** Login/cadastro: se jÃ¡ estiver logado, vai direto para os protocolos. */
+export function RotaPublica() {
+  const { usuario, carregando } = useAuth();
+  if (carregando) return <Carregando texto="Carregandoâ€¦" />;
+  if (usuario) return <Navigate to={usuario.tipoUsuario === 'ADMIN' ? '/admin' : '/painel'} replace />;
+  return <Outlet />;
+}
+
+export function RotaAdmin() {
+  const { usuario } = useAuth();
+  return usuario?.tipoUsuario === 'ADMIN' ? <Outlet /> : <Navigate to="/meus-protocolos" replace />;
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\components\anexos\GaleriaFotos.tsx =====
+
+import { useEffect, useRef, useState } from 'react';
+import { anexosApi } from '../../api/anexos';
+import { ApiError } from '../../api/client';
+import type { Anexo } from '../../api/types';
+import { formatarTamanho } from '../../utils/fotos';
+import { Aviso } from '../Aviso';
+import { Carregando } from '../Carregando';
+
+interface FotoCarregada { anexo: Anexo; url: string | null; erro: boolean }
+
+/**
+ * Fotos de uma reclamaÃ§Ã£o (detalhe do protocolo). As imagens sÃ£o protegidas: cada uma Ã© baixada com o token
+ * e exibida por uma URL local (blob:), liberada ao sair da tela.
+ */
+export function GaleriaFotos({ reclamacaoId }: { reclamacaoId: number }) {
+  const [fotos, setFotos] = useState<FotoCarregada[] | null>(null);
+  const [erro, setErro] = useState<string | null>(null);
+  const [ampliada, setAmpliada] = useState<FotoCarregada | null>(null);
+  const dialogo = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    const urls: string[] = [];
+    setFotos(null); setErro(null);
+    anexosApi.listar(reclamacaoId, ctrl.signal)
+      .then(async (lista) => {
+        setFotos(lista.map((anexo) => ({ anexo, url: null, erro: false })));
+        await Promise.all(lista.map(async (anexo) => {
+          try {
+            const url = URL.createObjectURL(await anexosApi.baixar(anexo, ctrl.signal));
+            urls.push(url);
+            setFotos((atual) => atual?.map((f) => (f.anexo.id === anexo.id ? { ...f, url } : f)) ?? atual);
+          } catch {
+            if (!ctrl.signal.aborted) setFotos((atual) => atual?.map((f) => (f.anexo.id === anexo.id ? { ...f, erro: true } : f)) ?? atual);
+          }
+        }));
+      })
+      .catch((e) => { if (!ctrl.signal.aborted) setErro(e instanceof ApiError ? e.message : 'NÃ£o foi possÃ­vel carregar as fotos.'); });
+    return () => { ctrl.abort(); urls.forEach((u) => URL.revokeObjectURL(u)); };
+  }, [reclamacaoId]);
+
+  useEffect(() => {
+    if (ampliada) dialogo.current?.showModal?.();
+  }, [ampliada]);
+
+  if (erro) return <Aviso tipo="erro">{erro}</Aviso>;
+  if (!fotos) return <Carregando texto="Carregando fotosâ€¦" />;
+  if (fotos.length === 0) return <p className="sem-resultado">Nenhuma foto foi anexada.</p>;
+
+  return (
+    <>
+      <ul className="galeria">
+        {fotos.map((f) => (
+          <li key={f.anexo.id}>
+            <button type="button" className="galeria-item" onClick={() => f.url && setAmpliada(f)} disabled={!f.url}
+              aria-label={`Ampliar ${f.anexo.nomeOriginal}`}>
+              {f.url
+                ? <img src={f.url} alt={f.anexo.nomeOriginal} className="foto-miniatura" />
+                : <span className="galeria-carregando">{f.erro ? 'NÃ£o carregou' : 'Carregandoâ€¦'}</span>}
+            </button>
+            <span className="foto-nome" title={f.anexo.nomeOriginal}>{f.anexo.nomeOriginal}</span>
+          </li>
+        ))}
+      </ul>
+      <dialog ref={dialogo} className="foto-dialogo" onClose={() => setAmpliada(null)}
+        onClick={(e) => { if (e.target === dialogo.current) dialogo.current?.close(); }}>
+        {ampliada?.url && (
+          <figure>
+            <img src={ampliada.url} alt={ampliada.anexo.nomeOriginal} />
+            <figcaption>
+              <span>{ampliada.anexo.nomeOriginal} ({formatarTamanho(ampliada.anexo.tamanhoBytes)})</span>
+              <button type="button" className="botao-secundario" onClick={() => dialogo.current?.close()} autoFocus>Fechar</button>
+            </figcaption>
+          </figure>
+        )}
+      </dialog>
+    </>
+  );
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\components\anexos\SeletorFotos.tsx =====
+
+import { useId, useRef, useState, type ChangeEvent } from 'react';
+import { Aviso } from '../Aviso';
+import { Carregando } from '../Carregando';
+import { ACCEPT_FOTOS, formatarTamanho, MAX_FOTOS, validarFotos } from '../../utils/fotos';
+
+/** Foto escolhida no aparelho, com a URL local da miniatura (URL.createObjectURL). */
+export interface FotoSelecionada {
+  id: number;
+  arquivo: File;
+  url: string;
+}
+
+let proximoId = 1;
+
+/** Cria as miniaturas. Quem cria Ã© responsÃ¡vel por liberar as URLs com liberarFotos(). */
+export function criarFotos(arquivos: File[]): FotoSelecionada[] {
+  return arquivos.map((arquivo) => ({ id: proximoId++, arquivo, url: URL.createObjectURL(arquivo) }));
+}
+export function liberarFotos(fotos: FotoSelecionada[]) {
+  fotos.forEach((f) => URL.revokeObjectURL(f.url));
+}
+
+interface Props {
+  fotos: FotoSelecionada[];
+  onChange: (fotos: FotoSelecionada[]) => void;
+  /** Durante o envio, a seleÃ§Ã£o fica bloqueada e aparece o indicador de carregamento. */
+  enviando?: boolean;
+  /** Erro devolvido pelo servidor no envio (ex.: arquivo recusado pela validaÃ§Ã£o do backend). */
+  erroServidor?: string | null;
+}
+
+/** SeÃ§Ã£o "Anexar fotografias": seleÃ§Ã£o mÃºltipla, validaÃ§Ã£o, miniaturas, nomes e remoÃ§Ã£o individual. */
+export function SeletorFotos({ fotos, onChange, enviando = false, erroServidor }: Props) {
+  const idInput = useId();
+  const idAjuda = useId();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [erros, setErros] = useState<string[]>([]);
+  const cheio = fotos.length >= MAX_FOTOS;
+
+  function aoEscolher(e: ChangeEvent<HTMLInputElement>) {
+    const escolhidos = Array.from(e.target.files ?? []);
+    e.target.value = ''; // permite escolher de novo o mesmo arquivo depois de removÃª-lo
+    if (!escolhidos.length) return;
+    const { aceitas, erros: novosErros } = validarFotos(escolhidos, fotos.map((f) => f.arquivo));
+    setErros(novosErros);
+    if (aceitas.length) onChange([...fotos, ...criarFotos(aceitas)]);
+  }
+
+  function remover(foto: FotoSelecionada) {
+    URL.revokeObjectURL(foto.url);
+    onChange(fotos.filter((f) => f.id !== foto.id));
+    setErros([]);
+    inputRef.current?.focus();
+  }
+
+  return (
+    <fieldset className="fotos" aria-busy={enviando}>
+      <legend>Anexar fotografias <span className="campo-opcional">(opcional)</span></legend>
+      <p className="campo-ajuda" id={idAjuda}>
+        AtÃ© {MAX_FOTOS} fotos, nos formatos JPG, JPEG ou PNG, com no mÃ¡ximo 5 MB cada.
+      </p>
+
+      <div className="fotos-acoes">
+        <input ref={inputRef} id={idInput} type="file" className="fotos-input" accept={ACCEPT_FOTOS} multiple
+          onChange={aoEscolher} disabled={cheio || enviando} aria-describedby={idAjuda} />
+        <label htmlFor={idInput} className={`botao-secundario fotos-botao${cheio || enviando ? ' fotos-botao-desativado' : ''}`}>
+          {fotos.length ? 'Adicionar mais fotos' : 'Escolher fotos'}
+        </label>
+        <span className="fotos-contador" aria-live="polite">
+          {fotos.length} de {MAX_FOTOS} {fotos.length === 1 ? 'foto selecionada' : 'fotos selecionadas'}
+        </span>
+      </div>
+
+      {erros.length > 0 && (
+        <Aviso tipo="erro">
+          {erros.length === 1 ? erros[0] : (
+            <>Algumas fotos nÃ£o foram adicionadas:<ul className="fotos-erros">{erros.map((m) => <li key={m}>{m}</li>)}</ul></>
+          )}
+        </Aviso>
+      )}
+      {erroServidor && <Aviso tipo="erro">{erroServidor}</Aviso>}
+
+      {fotos.length > 0 && (
+        <ul className="fotos-lista">
+          {fotos.map((f) => (
+            <li key={f.id} className="foto-item">
+              <Miniatura foto={f} />
+              <div className="foto-info">
+                <span className="foto-nome" title={f.arquivo.name}>{f.arquivo.name}</span>
+                <span className="foto-tamanho">{formatarTamanho(f.arquivo.size)}</span>
+              </div>
+              <button type="button" className="link-botao foto-remover" onClick={() => remover(f)} disabled={enviando}
+                aria-label={`Remover ${f.arquivo.name}`}>
+                Remover
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {enviando && <Carregando texto={`Enviando ${fotos.length === 1 ? 'a foto' : `${fotos.length} fotos`}â€¦`} />}
+    </fieldset>
+  );
+}
+
+/** Miniatura com aviso quando o navegador nÃ£o consegue exibir o arquivo (ex.: imagem corrompida). */
+function Miniatura({ foto }: { foto: FotoSelecionada }) {
+  const [falhou, setFalhou] = useState(false);
+  if (falhou) return <span className="foto-miniatura foto-sem-previa">PrÃ©via indisponÃ­vel</span>;
+  return <img src={foto.url} alt={`PrÃ©-visualizaÃ§Ã£o de ${foto.arquivo.name}`} className="foto-miniatura" onError={() => setFalhou(true)} />;
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\components\endereco\CamposEndereco.tsx =====
+
+import { useEffect, useRef, useState } from 'react';
+import { buscarCep } from '../../api/cep';
+import { config } from '../../config';
+import { formatarCep, somenteDigitos, UFS } from '../../utils/format';
+import { CampoSelecao, CampoTexto } from '../Campo';
+
+/** EndereÃ§o da ocorrÃªncia, como estÃ¡ no formulÃ¡rio (mesmos nomes de campo do backend). */
+export interface EnderecoForm {
+  cep: string; logradouro: string; numero: string; complemento: string;
+  bairro: string; cidade: string; uf: string; referencia: string;
+}
+export const ENDERECO_VAZIO: EnderecoForm = {
+  cep: '', logradouro: '', numero: '', complemento: '', bairro: '', cidade: '', uf: '', referencia: '',
+};
+export type CampoEndereco = keyof EnderecoForm;
+const SEM_NUMERO = 'S/N';
+
+type EstadoCep = 'inicial' | 'buscando' | 'encontrado' | 'erro';
+
+interface Props {
+  valor: EnderecoForm;
+  onChange: (e: EnderecoForm) => void;
+  erros: Partial<Record<CampoEndereco, string>>;
+  onLimparErro: (campo: CampoEndereco) => void;
+}
+
+/**
+ * Campos de endereÃ§o com preenchimento pelo CEP: ao completar os 8 dÃ­gitos, busca no ViaCEP e preenche
+ * rua, bairro, cidade e UF. Todos os campos continuam editÃ¡veis (a base de CEPs pode estar desatualizada).
+ */
+export function CamposEndereco({ valor, onChange, erros, onLimparErro }: Props) {
+  const [estadoCep, setEstadoCep] = useState<EstadoCep>('inicial');
+  const [mensagemCep, setMensagemCep] = useState<string | null>(null);
+  const refNumero = useRef<HTMLInputElement>(null);
+  const refLogradouro = useRef<HTMLInputElement>(null);
+  // Valor mais recente, para a resposta do CEP nÃ£o apagar o que foi digitado enquanto a busca acontecia.
+  const valorRef = useRef(valor);
+  valorRef.current = valor;
+
+  const cepDigitos = somenteDigitos(valor.cep);
+
+  useEffect(() => {
+    if (cepDigitos.length !== 8) { setEstadoCep('inicial'); setMensagemCep(null); return; }
+    const ctrl = new AbortController();
+    setEstadoCep('buscando'); setMensagemCep(null);
+    buscarCep(cepDigitos, ctrl.signal)
+      .then((r) => {
+        const atual = valorRef.current;
+        onChange({ ...atual, logradouro: r.logradouro, bairro: r.bairro, cidade: r.cidade, uf: r.uf });
+        (['logradouro', 'bairro', 'cidade', 'uf'] as const).forEach(onLimparErro);
+        setEstadoCep('encontrado');
+        if (r.logradouro) {
+          setMensagemCep(null);
+          setTimeout(() => refNumero.current?.focus(), 0);
+        } else {
+          // CEP geral de cidade pequena: vem sÃ³ cidade/UF.
+          setMensagemCep('Este CEP vale para a cidade toda. Digite o nome da rua e o bairro.');
+          setTimeout(() => refLogradouro.current?.focus(), 0);
+        }
+      })
+      .catch((e: Error) => {
+        if (ctrl.signal.aborted) return;
+        setEstadoCep('erro');
+        setMensagemCep(e.message); // CEP nÃ£o encontrado ou serviÃ§o indisponÃ­vel: libera o preenchimento manual
+      });
+    return () => ctrl.abort();
+    // SÃ³ busca quando o CEP muda.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cepDigitos]);
+
+  const mudar = (campo: CampoEndereco) => (e: { target: { value: string } }) => {
+    const v = campo === 'cep' ? formatarCep(e.target.value) : e.target.value;
+    onChange({ ...valor, [campo]: v });
+    if (erros[campo]) onLimparErro(campo);
+  };
+
+  const semNumero = valor.numero === SEM_NUMERO;
+
+  return (
+    <fieldset className="endereco">
+      <legend>EndereÃ§o da ocorrÃªncia</legend>
+
+      <div className="endereco-cep">
+        <CampoTexto rotulo="CEP" value={valor.cep} onChange={mudar('cep')} erro={erros.cep}
+          inputMode="numeric" autoComplete="off" placeholder="00000-000" maxLength={9} required
+          ajuda={estadoCep === 'buscando' ? 'Buscando endereÃ§oâ€¦' : undefined} />
+        <a className="endereco-sem-cep" href={config.buscaCepCorreiosUrl} target="_blank" rel="noopener noreferrer">NÃ£o sei o CEP</a>
+      </div>
+      {mensagemCep && (
+        <p className={estadoCep === 'erro' ? 'endereco-aviso endereco-aviso-erro' : 'endereco-aviso'} role="status">{mensagemCep}</p>
+      )}
+
+      <div className="endereco-linha endereco-linha-rua">
+        <CampoTexto ref={refLogradouro} rotulo="Rua" value={valor.logradouro} onChange={mudar('logradouro')} erro={erros.logradouro}
+          maxLength={150} autoComplete="off" required />
+        <div className="endereco-numero">
+          <CampoTexto ref={refNumero} rotulo="NÃºmero" value={semNumero ? '' : valor.numero} onChange={mudar('numero')}
+            erro={erros.numero} maxLength={20} inputMode="numeric" autoComplete="off" disabled={semNumero} required />
+          <label className="caixa">
+            <input type="checkbox" checked={semNumero}
+              onChange={(e) => { onChange({ ...valor, numero: e.target.checked ? SEM_NUMERO : '' }); onLimparErro('numero'); }} />
+            Sem nÃºmero
+          </label>
+        </div>
+      </div>
+
+      <div className="endereco-linha">
+        <CampoTexto rotulo="Complemento" opcional value={valor.complemento} onChange={mudar('complemento')} erro={erros.complemento}
+          maxLength={100} placeholder="Ex.: em frente ao nÂº 120" autoComplete="off" />
+        <CampoTexto rotulo="Bairro" value={valor.bairro} onChange={mudar('bairro')} erro={erros.bairro} maxLength={100} autoComplete="off" required />
+      </div>
+
+      <div className="endereco-linha endereco-linha-cidade">
+        <CampoTexto rotulo="Cidade" value={valor.cidade} onChange={mudar('cidade')} erro={erros.cidade} maxLength={100} autoComplete="off" required />
+        <CampoSelecao rotulo="UF" value={valor.uf} onChange={mudar('uf')} erro={erros.uf} required>
+          <option value="">--</option>
+          {UFS.map((uf) => <option key={uf} value={uf}>{uf}</option>)}
+        </CampoSelecao>
+      </div>
+
+      <CampoTexto rotulo="Ponto de referÃªncia" opcional value={valor.referencia} onChange={mudar('referencia')} erro={erros.referencia}
+        maxLength={150} placeholder="Ex.: perto da padaria, ao lado do ponto de Ã´nibus" autoComplete="off" />
+    </fieldset>
+  );
+}
+
+/** ValidaÃ§Ã£o de preenchimento (UX). Regras de formato definitivas ficam no backend. */
+export function validarEndereco(e: EnderecoForm): Partial<Record<CampoEndereco, string>> {
+  const erros: Partial<Record<CampoEndereco, string>> = {};
+  if (somenteDigitos(e.cep).length !== 8) erros.cep = 'O CEP tem 8 nÃºmeros.';
+  if (!e.logradouro.trim()) erros.logradouro = 'Informe a rua.';
+  if (!e.numero.trim()) erros.numero = 'Informe o nÃºmero ou marque "Sem nÃºmero".';
+  if (!e.bairro.trim()) erros.bairro = 'Informe o bairro.';
+  if (!e.cidade.trim()) erros.cidade = 'Informe a cidade.';
+  if (!e.uf) erros.uf = 'Escolha a UF.';
+  return erros;
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\components\mapa\MapaBase.tsx =====
+
+import { useMemo, useState, type ReactNode } from 'react';
+import L from 'leaflet';
+import { MapContainer, TileLayer } from 'react-leaflet';
+import { config } from '../../config';
+import { Aviso } from '../Aviso';
+
+/**
+ * Marcador desenhado em CSS (classe .marcador-pin em styles.css).
+ * Evita o problema clÃ¡ssico do Leaflet com bundlers, em que as imagens do marcador padrÃ£o nÃ£o sÃ£o encontradas.
+ */
+export const iconeLocal = L.divIcon({
+  className: 'marcador-local',
+  html: '<span class="marcador-pin" aria-hidden="true"></span>',
+  iconSize: [30, 42],
+  iconAnchor: [15, 40],
+});
+
+interface Props {
+  centro: [number, number];
+  zoom: number;
+  className?: string;
+  rotulo: string;
+  children?: ReactNode;
+}
+
+/** Mapa OpenStreetMap com crÃ©dito obrigatÃ³rio e aviso quando as imagens do mapa nÃ£o carregam. */
+export function MapaBase({ centro, zoom, className, rotulo, children }: Props) {
+  const [falhaTiles, setFalhaTiles] = useState(false);
+  const eventos = useMemo(() => ({ tileerror: () => setFalhaTiles(true) }), []);
+  return (
+    <>
+      {falhaTiles && (
+        <Aviso tipo="erro">
+          Algumas partes do mapa nÃ£o carregaram. Verifique sua conexÃ£o com a internet; vocÃª ainda pode marcar o ponto.
+        </Aviso>
+      )}
+      <div className={`mapa ${className ?? ''}`} role="region" aria-label={rotulo}>
+        <MapContainer center={centro} zoom={zoom} scrollWheelZoom={false} style={{ height: '100%', width: '100%' }}>
+          <TileLayer url={config.mapaTilesUrl} attribution={config.mapaAtribuicao} maxZoom={19} eventHandlers={eventos} />
+          {children}
+        </MapContainer>
+      </div>
+    </>
+  );
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\components\mapa\MapaLocalizacao.tsx =====
+
+import { Marker } from 'react-leaflet';
+import { paraLatLng, type Coordenadas } from '../../utils/geo';
+import { iconeLocal, MapaBase } from './MapaBase';
+
+/** Mapa somente leitura com o ponto informado na reclamaÃ§Ã£o. */
+export function MapaLocalizacao({ coordenadas }: { coordenadas: Coordenadas }) {
+  return (
+    <MapaBase centro={paraLatLng(coordenadas)} zoom={17} className="mapa-leitura" rotulo="Mapa com o local informado">
+      <Marker position={paraLatLng(coordenadas)} icon={iconeLocal} title="Local informado" />
+    </MapaBase>
+  );
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\components\mapa\MapaSelecao.tsx =====
+
+import { useEffect, useMemo } from 'react';
+import type { LeafletEventHandlerFnMap, Marker as LeafletMarker } from 'leaflet';
+import { Marker, useMap, useMapEvents } from 'react-leaflet';
+import { config } from '../../config';
+import { paraLatLng, type Coordenadas } from '../../utils/geo';
+import { iconeLocal, MapaBase } from './MapaBase';
+
+const ZOOM_RUA = 17;
+
+interface Props {
+  valor: Coordenadas | null;
+  onEscolher: (c: Coordenadas) => void;
+  /** Local aproximado da rua informada (via CEP). Quando muda, o mapa vai atÃ© lÃ¡. */
+  centroSugerido: Coordenadas | null;
+}
+
+/** Mapa interativo: clique para marcar, arraste o marcador para ajustar. */
+export function MapaSelecao({ valor, onEscolher, centroSugerido }: Props) {
+  const inicial = valor ?? centroSugerido;
+  const centro: [number, number] = inicial ? paraLatLng(inicial) : [config.mapaCentro.lat, config.mapaCentro.lng];
+  return (
+    <MapaBase centro={centro} zoom={inicial ? ZOOM_RUA : config.mapaZoom} rotulo="Mapa para marcar o local do problema">
+      <CliqueNoMapa onEscolher={onEscolher} />
+      <IrParaRua centroSugerido={centroSugerido} />
+      {valor && <MarcadorArrastavel valor={valor} onEscolher={onEscolher} />}
+    </MapaBase>
+  );
+}
+
+function CliqueNoMapa({ onEscolher }: { onEscolher: (c: Coordenadas) => void }) {
+  useMapEvents({ click: (e) => onEscolher({ latitude: e.latlng.lat, longitude: e.latlng.lng }) });
+  return null;
+}
+
+/** Quando o endereÃ§o muda (novo CEP/rua), leva o mapa atÃ© a rua. Cliques no mapa nÃ£o recentralizam. */
+function IrParaRua({ centroSugerido }: { centroSugerido: Coordenadas | null }) {
+  const map = useMap();
+  useEffect(() => {
+    if (!centroSugerido) return;
+    // Sem animaÃ§Ã£o: evita o erro "_leaflet_pos" do Leaflet se a tela for trocada no meio da animaÃ§Ã£o.
+    map.setView(paraLatLng(centroSugerido), Math.max(map.getZoom(), ZOOM_RUA), { animate: false });
+  }, [map, centroSugerido]);
+  return null;
+}
+
+function MarcadorArrastavel({ valor, onEscolher }: { valor: Coordenadas; onEscolher: (c: Coordenadas) => void }) {
+  const eventos = useMemo<LeafletEventHandlerFnMap>(() => ({
+    dragend: (e) => {
+      const p = (e.target as LeafletMarker).getLatLng();
+      onEscolher({ latitude: p.lat, longitude: p.lng });
+    },
+  }), [onEscolher]);
+  return (
+    <Marker position={paraLatLng(valor)} draggable icon={iconeLocal} eventHandlers={eventos}
+      title="Local do problema (arraste para ajustar)" keyboard />
+  );
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\components\mapa\SeletorLocalizacao.tsx =====
+
+import { useState } from 'react';
+import { formatarCoordenadas, linkGoogleMaps, type Coordenadas } from '../../utils/geo';
+import { MapaSelecao } from './MapaSelecao';
+
+interface Props {
+  valor: Coordenadas | null;
+  onChange: (c: Coordenadas | null) => void;
+  /** Local aproximado da rua informada pelo CEP (ou null se ainda nÃ£o hÃ¡ endereÃ§o / nÃ£o foi encontrado). */
+  centroSugerido: Coordenadas | null;
+}
+
+/**
+ * Ponto exato da ocorrÃªncia no mapa (opcional). O endereÃ§o vem do CEP; aqui o cidadÃ£o sÃ³ refina o local,
+ * por exemplo "o buraco fica na esquina, nÃ£o em frente ao nÃºmero".
+ */
+export function SeletorLocalizacao({ valor, onChange, centroSugerido }: Props) {
+  const [mapaAberto, setMapaAberto] = useState(false);
+  return (
+    <fieldset className="localizacao">
+      <legend>Ponto exato no mapa <span className="campo-opcional">(opcional)</span></legend>
+      <p className="campo-ajuda">Ajuda a equipe da prefeitura a encontrar o problema mais rÃ¡pido.</p>
+
+      {!mapaAberto && (
+        <div className="localizacao-opcoes">
+          <button type="button" className="botao-secundario" onClick={() => setMapaAberto(true)}>Marcar no mapa</button>
+        </div>
+      )}
+
+      {mapaAberto && (
+        <>
+          <p className="localizacao-instrucao">
+            {valor
+              ? 'Arraste o marcador ou clique em outro ponto para ajustar.'
+              : centroSugerido
+                ? 'O mapa estÃ¡ na rua informada. Clique no local exato do problema.'
+                : 'Clique no mapa no local exato do problema. Preencha o CEP para o mapa ir atÃ© a rua.'}
+          </p>
+          <MapaSelecao valor={valor} onEscolher={onChange} centroSugerido={centroSugerido} />
+        </>
+      )}
+
+      {valor && (
+        <div className="localizacao-resumo" role="status">
+          <p><strong>Ponto marcado:</strong> {formatarCoordenadas(valor)}</p>
+          <p className="localizacao-acoes">
+            <a href={linkGoogleMaps(valor)} target="_blank" rel="noopener noreferrer">Conferir no Google Maps</a>
+            <button type="button" className="link-botao" onClick={() => onChange(null)}>Remover ponto</button>
+          </p>
+        </div>
+      )}
+    </fieldset>
+  );
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\components\Aviso.tsx =====
+
+import type { ReactNode } from 'react';
+
+type Tipo = 'erro' | 'info' | 'sucesso';
+export function Aviso({ tipo = 'info', children }: { tipo?: Tipo; children: ReactNode }) {
+  return (
+    <div className={`aviso aviso-${tipo}`} role={tipo === 'erro' ? 'alert' : 'status'}>
+      {children}
+    </div>
+  );
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\components\Campo.tsx =====
+
+import { forwardRef, useId, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react';
+
+interface Base { rotulo: string; erro?: string; ajuda?: ReactNode; opcional?: boolean }
+
+function Moldura({ id, rotulo, erro, ajuda, opcional, children }: Base & { id: string; children: ReactNode }) {
+  return (
+    <div className={`form-group campo${erro ? ' campo-com-erro' : ''}`}>
+      <label htmlFor={id}>
+        {rotulo}{opcional && <span className="campo-opcional"> (opcional)</span>}
+      </label>
+      {children}
+      {ajuda && !erro && <p className="campo-ajuda" id={`${id}-ajuda`}>{ajuda}</p>}
+      {erro && <p className="campo-erro" id={`${id}-erro`}>{erro}</p>}
+    </div>
+  );
+}
+
+const descritoPor = (id: string, erro?: string, ajuda?: ReactNode) => (erro ? `${id}-erro` : ajuda ? `${id}-ajuda` : undefined);
+
+export const CampoTexto = forwardRef<HTMLInputElement, Base & InputHTMLAttributes<HTMLInputElement>>(
+  function CampoTexto({ rotulo, erro, ajuda, opcional, ...props }, ref) {
+    const id = useId();
+    return (
+      <Moldura id={id} rotulo={rotulo} erro={erro} ajuda={ajuda} opcional={opcional}>
+        <input ref={ref} id={id} aria-invalid={!!erro} aria-describedby={descritoPor(id, erro, ajuda)} {...props} />
+      </Moldura>
+    );
+  },
+);
+
+export function CampoAreaTexto({ rotulo, erro, ajuda, opcional, ...props }: Base & TextareaHTMLAttributes<HTMLTextAreaElement>) {
+  const id = useId();
+  return (
+    <Moldura id={id} rotulo={rotulo} erro={erro} ajuda={ajuda} opcional={opcional}>
+      <textarea id={id} aria-invalid={!!erro} aria-describedby={descritoPor(id, erro, ajuda)} {...props} />
+    </Moldura>
+  );
+}
+
+export function CampoSelecao({ rotulo, erro, ajuda, opcional, children, ...props }: Base & SelectHTMLAttributes<HTMLSelectElement>) {
+  const id = useId();
+  return (
+    <Moldura id={id} rotulo={rotulo} erro={erro} ajuda={ajuda} opcional={opcional}>
+      <select id={id} aria-invalid={!!erro} aria-describedby={descritoPor(id, erro, ajuda)} {...props}>{children}</select>
+    </Moldura>
+  );
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\components\Carregando.tsx =====
+
+export function Carregando({ texto = 'Carregandoâ€¦' }: { texto?: string }) {
+  return (
+    <div className="carregando" role="status" aria-live="polite">
+      <span className="carregando-ponto" aria-hidden="true" />
+      {texto}
+    </div>
+  );
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\components\Layout.tsx =====
+
+import { NavLink, Outlet } from 'react-router-dom';
+import { useAuth } from '../auth/AuthContext';
+export function Layout() {
+ const {usuario,sair}=useAuth();
+ return <><div className="app-layout"><aside className="sidebar" aria-label="Menu principal">
+ <NavLink to="/painel" className="sidebar-item"><i className="fa-solid fa-house"/> <span>Meu Painel</span></NavLink>
+ <NavLink to="/nova-reclamacao" className="sidebar-item"><i className="fa-solid fa-circle-plus"/><span>Novo Protocolo</span></NavLink>
+ <NavLink to="/meus-protocolos" className="sidebar-item"><i className="fa-solid fa-pen"/><span>Meus Protocolos</span></NavLink><div className="sidebar-divider"/>
+ {usuario ? <button className="sidebar-item" onClick={sair}><i className="fa-solid fa-right-from-bracket"/><span>Sair</span></button> : <><NavLink to="/entrar" className="sidebar-item"><i className="fa-solid fa-right-to-bracket"/><span>Entrar</span></NavLink><NavLink to="/cadastro" className="sidebar-item"><i className="fa-solid fa-user-plus"/><span>Cadastrar</span></NavLink></>}
+ {usuario?.tipoUsuario==='ADMIN' && <><div className="sidebar-divider"/><NavLink to="/admin" className="sidebar-item temp-server"><i className="fa-solid fa-shield-halved"/><span>Servidor</span></NavLink></>}
+ </aside><main className="main-content"><div className="inner-padded-view"><Outlet/></div></main></div><footer className="app-footer">Projeto acadÃªmico de MVP para gestÃ£o de zeladoria urbana â€” 2026</footer></>;
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\components\ReciboProtocolo.tsx =====
+
+import type { Protocolo } from '../api/types';
+import { formatarData } from '../utils/format';
+import { SeloStatus } from './SeloStatus';
+import { formatarCoordenadas, linkGoogleMaps } from '../utils/geo';
+
+/** Protocolo no formato de canhoto de atendimento, com todos os dados retornados pela API. */
+export function ReciboProtocolo({ protocolo }: { protocolo: Protocolo }) {
+  const coords = protocolo.latitude !== null && protocolo.longitude !== null
+    ? { latitude: Number(protocolo.latitude), longitude: Number(protocolo.longitude) } : null;
+  return (
+    <article className="recibo" aria-labelledby={`recibo-${protocolo.id}`}>
+      <header className="recibo-topo">
+        <p className="recibo-legenda">NÃºmero do protocolo</p>
+        <p className="recibo-codigo" id={`recibo-${protocolo.id}`}>{protocolo.codigo}</p>
+        <SeloStatus status={protocolo.status} />
+      </header>
+      <div className="recibo-picote" aria-hidden="true" />
+      <dl className="recibo-dados">
+        <div><dt>Solicitante</dt><dd>{protocolo.nomeSolicitante}</dd></div>
+        <div><dt>Registrado em</dt><dd>{formatarData(protocolo.criadoEm)}</dd></div>
+        <div><dt>Ãrea</dt><dd>{protocolo.categoria}</dd></div>
+        <div><dt>Tipo de problema</dt><dd>{protocolo.tipoProblema}</dd></div>
+        <div className="recibo-largo"><dt>EndereÃ§o da ocorrÃªncia</dt><dd>{protocolo.endereco}</dd></div>
+        {protocolo.referencia && (
+          <div className="recibo-largo"><dt>Ponto de referÃªncia</dt><dd>{protocolo.referencia}</dd></div>
+        )}
+        <div className="recibo-largo">
+          <dt>Ponto no mapa</dt>
+          <dd>
+            {coords
+              ? <><a href={linkGoogleMaps(coords)} target="_blank" rel="noopener noreferrer">Ver no Google Maps</a>{' '}
+                  <span className="recibo-coords">({formatarCoordenadas(coords)})</span></>
+              : <span className="recibo-nao-informado">NÃ£o informada</span>}
+          </dd>
+        </div>
+        <div className="recibo-largo"><dt>DescriÃ§Ã£o</dt><dd className="recibo-descricao">{protocolo.descricao}</dd></div>
+        <div className="recibo-rodape"><dt>Identificador interno</dt><dd>{protocolo.id}</dd></div>
+      </dl>
+    </article>
+  );
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\components\SeloStatus.tsx =====
+
+import type { StatusProtocolo } from '../api/types';
+import { rotuloStatus } from '../utils/format';
+
+/** Exibe o status (somente leitura â€” o cidadÃ£o nÃ£o altera status). */
+export function SeloStatus({ status }: { status: StatusProtocolo }) {
+  return <span className={`badge-status badge-${status === 'EM_ANALISE' ? 'recebida' : status === 'EM_ABERTO' ? 'execucao' : 'concluida'}`}>{rotuloStatus(status)}</span>;
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\components\TrilhaStatus.tsx =====
+
+import type { StatusProtocolo } from '../api/types';
+import { ORDEM_STATUS, STATUS_INFO } from '../utils/format';
+
+/** As trÃªs etapas do atendimento, em ordem, destacando a atual. Ã‰ uma sequÃªncia real, por isso numerada. */
+export function TrilhaStatus({ status }: { status: StatusProtocolo }) {
+  const atual = ORDEM_STATUS.indexOf(status);
+  return (
+    <ol className="trilha" aria-label="Andamento do atendimento">
+      {ORDEM_STATUS.map((s, i) => {
+        const estado = i < atual ? 'feito' : i === atual ? 'atual' : 'pendente';
+        return (
+          <li key={s} className={`trilha-etapa trilha-${estado}`} aria-current={estado === 'atual' ? 'step' : undefined}>
+            <span className="trilha-marca" aria-hidden="true">{i + 1}</span>
+            <span className="trilha-texto">
+              <strong>{STATUS_INFO[s].rotulo}</strong>
+              {estado === 'atual' && <span>{STATUS_INFO[s].explicacao}</span>}
+            </span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\pages\Admin.tsx =====
+
+import { useEffect, useState, type FormEvent } from 'react';
+import { adminApi, type DashboardAdmin, type PaginaAdmin, type ProtocoloAdmin } from '../api/admin';
+import type { StatusProtocolo } from '../api/types';
+import { useAuth } from '../auth/AuthContext';
+import { Aviso } from '../components/Aviso';
+import { SeloStatus } from '../components/SeloStatus';
+import { formatarData, ORDEM_STATUS, rotuloStatus } from '../utils/format';
+const vazio = { status: '', categoria: '', codigo: '', dataInicio: '', dataFim: '' };
+const mensagem = (e: unknown) => e instanceof Error ? e.message : 'NÃ£o foi possÃ­vel concluir a operaÃ§Ã£o.';
+export function Admin() {
+  const {usuario}=useAuth();
+  const [rascunho, setRascunho] = useState(vazio);
+  const [filtros, setFiltros] = useState(vazio);
+  const [pagina, setPagina] = useState(0);
+  const [dados, setDados] = useState<PaginaAdmin | null>(null);
+  const [dashboard, setDashboard] = useState<DashboardAdmin | null>(null);
+  const [erro, setErro] = useState('');
+  const [erroPainel, setErroPainel] = useState('');
+  const [sucesso, setSucesso] = useState('');
+  const [carregando, setCarregando] = useState(true);
+  const [revisao, setRevisao] = useState(0);
+  const [salvando, setSalvando] = useState<number | null>(null);
+  const [escolhas, setEscolhas] = useState<Record<number, StatusProtocolo>>({});
+  useEffect(() => {
+    const c = new AbortController();
+    setErroPainel('');
+    adminApi.dashboard(c.signal).then(d => { if (!c.signal.aborted) setDashboard(d); }).catch(e => { if (!c.signal.aborted) setErroPainel(mensagem(e)); });
+    return () => c.abort();
+  }, [revisao]);
+  useEffect(() => {
+    const c = new AbortController();
+    setCarregando(true); setErro(''); setDados(null); setEscolhas({});
+    adminApi.listar(filtros, pagina, c.signal).then(d => {
+      if (c.signal.aborted) return;
+      if (!d.content.length && pagina > 0) setPagina(pagina - 1); else setDados(d);
+    }).catch(e => { if (!c.signal.aborted) setErro(mensagem(e)); }).finally(() => { if (!c.signal.aborted) setCarregando(false); });
+    return () => c.abort();
+  }, [filtros, pagina, revisao]);
+  function filtrar(e: FormEvent) { e.preventDefault(); setSucesso(''); setPagina(0); setFiltros({...rascunho}); }
+  async function salvar(p: ProtocoloAdmin) {
+    const status = escolhas[p.id];
+    if (!status || status === p.status) return;
+    setSalvando(p.id); setErro(''); setSucesso('');
+    try { await adminApi.atualizar(p.id, status); setSucesso(`Protocolo ${p.codigo} atualizado.`); setRevisao(v => v + 1); }
+    catch(e) { setErro(mensagem(e)); } finally { setSalvando(null); }
+  }
+  return <section className="admin-pagina">
+    <div className="servidor-hero-banner"><div className="servidor-topbar"><div><h1 className="page-heading">OlÃ¡, {usuario?.nome.split(' ')[0]}.</h1><p className="page-date">{new Date().toLocaleDateString('pt-BR',{dateStyle:'long'})} â€¢ Painel do Servidor</p></div><div className="servidor-profile-pill"><div className="servidor-avatar">{usuario?.nome.slice(0,2).toUpperCase()}</div><div className="servidor-nome">{usuario?.nome}</div></div></div><div className="servidor-semanais-header"><h2 className="section-card-title no-margin">Protocolos</h2><button className="btn-remover-filtros-pill" onClick={()=>{setRascunho(vazio);setFiltros({...vazio});setPagina(0);}}>Remover filtros</button></div>
+    {erroPainel && <Aviso tipo="erro">Dashboard: {erroPainel}</Aviso>}
+    {dashboard && <div className="status-filter-grid">{ORDEM_STATUS.map((status,i)=><button key={status} type="button" className={`status-filter-card ${['recebida','execucao','concluida'][i]} ${filtros.status===status?'selected-filter':''}`} onClick={()=>{const novo={...filtros,status:filtros.status===status?'':status};setFiltros(novo);setRascunho(novo);setPagina(0);}}><div className="status-card-top"><span className="status-dot-label"><span className="status-dot"/>Status</span><span className="status-card-count">{[dashboard.emAnalise,dashboard.emAberto,dashboard.concluidos][i]}</span></div><div className="status-card-title">{rotuloStatus(status)}</div><div className="status-card-footer">Filtrar protocolos</div></button>)}</div>}</div>
+    {dashboard && <><div className="highlights-grid"><div className="highlight-box"><div className="highlight-label">Total de protocolos</div><div className="highlight-value">{dashboard.totalProtocolos}</div></div><div className="highlight-box"><div className="highlight-label">Pendentes hÃ¡ 7 dias ou mais</div><div className="highlight-value">{dashboard.aguardandoHaMaisDeSeteDias}</div></div></div>
+    <div className="admin-cartao"><h2>Protocolos por categoria</h2>{dashboard.porCategoria.length ? <ul className="admin-categorias">{dashboard.porCategoria.map(c => <li key={c.categoria}>{c.categoria}<strong>{c.quantidade}</strong></li>)}</ul> : <p>Nenhum protocolo registrado.</p>}</div></>}
+    <div className="card card-compact"><h2 className="section-card-title">SolicitaÃ§Ãµes</h2><p>Os mais antigos aparecem primeiro. PendÃªncias antigas sÃ£o destacadas.</p>
+    <form className="formulario admin-filtros" onSubmit={filtrar}>
+      <div className="campo"><label htmlFor="adm-status">Status</label><select id="adm-status" value={rascunho.status} onChange={e=>setRascunho({...rascunho,status:e.target.value})}><option value="">Todos</option>{ORDEM_STATUS.map(s=><option key={s} value={s}>{rotuloStatus(s)}</option>)}</select></div>
+      <div className="campo"><label htmlFor="adm-cat">Categoria</label><input id="adm-cat" value={rascunho.categoria} onChange={e=>setRascunho({...rascunho,categoria:e.target.value})} placeholder="Nome ou cÃ³digo da Ã¡rea" /></div>
+      <div className="campo"><label htmlFor="adm-cod">Protocolo</label><input id="adm-cod" value={rascunho.codigo} onChange={e=>setRascunho({...rascunho,codigo:e.target.value})}/></div>
+      <div className="campo"><label htmlFor="adm-inicio">Data inicial</label><input id="adm-inicio" type="date" value={rascunho.dataInicio} onChange={e=>setRascunho({...rascunho,dataInicio:e.target.value})}/></div>
+      <div className="campo"><label htmlFor="adm-fim">Data final</label><input id="adm-fim" type="date" min={rascunho.dataInicio || undefined} value={rascunho.dataFim} onChange={e=>setRascunho({...rascunho,dataFim:e.target.value})}/></div>
+      <div className="admin-acoes"><button className="botao" disabled={salvando!==null}>Filtrar</button><button type="button" className="botao-secundario" disabled={salvando!==null} onClick={()=>{setRascunho(vazio);setFiltros({...vazio});setPagina(0);setSucesso('');}}>Limpar</button></div>
+    </form>
+    {erro && <Aviso tipo="erro">{erro}</Aviso>}{sucesso && <Aviso tipo="sucesso">{sucesso}</Aviso>}
+    {carregando && <p role="status">Carregando protocolosâ€¦</p>}
+      {dados && (
+          <>
+            <p>{dados.totalElements} protocolo(s) encontrado(s).</p>
+
+            {!dados.content.length ? (
+                <p>Nenhum protocolo encontrado.</p>
+            ) : (
+                <div>
+                  <div className="protocols-table-header servidor-header">
+                    <div>NÃºmero do protocolo</div>
+                    <div>Categoria</div>
+                    <div>Status</div>
+                    <div>Tempo de espera</div>
+                    <div>SolicitaÃ§Ã£o feita em</div>
+                  </div>
+
+                  {dados.content.map(p => (
+                      <details
+                          key={p.id}
+                          className={p.aguardandoHaMaisDeSeteDias ? 'admin-antigo' : ''}
+                      >
+                        <summary className="protocol-row-card servidor-row">
+                          <div className="protocol-info-cell">
+                            <i className="fa-solid fa-file-lines" />
+
+                            <div>
+                              <div className="protocol-id-value">
+                                {p.codigo}
+                              </div>
+
+                              <div className="protocol-meta-label">
+                                {p.tipoProblema}
+                              </div>
+                            </div>
+                          </div>
+
+                          <span>{p.categoria}</span>
+
+                          <SeloStatus status={p.status} />
+
+                          <span>{p.diasAguardando} dias</span>
+
+                          <span>{formatarData(p.criadoEm)}</span>
+                        </summary>
+
+                        <div className="card">
+                          <p>
+                            {p.nomeSolicitante}
+                            <br />
+                            {p.endereco}
+                            <br />
+                            {p.descricao}
+                          </p>
+
+                          {p.aguardandoHaMaisDeSeteDias && (
+                              <strong className="admin-alerta">
+                                PendÃªncia antiga
+                              </strong>
+                          )}
+
+                          <div className="admin-movimentacao-status">
+                            <h4 className="servidor-acao-title">
+                              MovimentaÃ§Ã£o de Status
+                            </h4>
+
+                            <div className="admin-movimentacao-grid">
+                              <select
+                                  aria-label={`Novo status de ${p.codigo}`}
+                                  value={escolhas[p.id] ?? p.status}
+                                  disabled={salvando !== null}
+                                  onChange={e =>
+                                      setEscolhas({
+                                        ...escolhas,
+                                        [p.id]: e.target.value as StatusProtocolo
+                                      })
+                                  }
+                              >
+                                {ORDEM_STATUS.map(s => (
+                                    <option key={s} value={s}>
+                                      {rotuloStatus(s)}
+                                    </option>
+                                ))}
+                              </select>
+
+                              <button
+                                  type="button"
+                                  className="botao"
+                                  disabled={
+                                      salvando !== null ||
+                                      !escolhas[p.id] ||
+                                      escolhas[p.id] === p.status
+                                  }
+                                  onClick={() => void salvar(p)}
+                              >
+                                {salvando === p.id
+                                    ? 'Salvandoâ€¦'
+                                    : 'Salvar AlteraÃ§Ã£o'}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </details>
+                  ))}
+                </div>
+            )}
+
+            <div className="admin-acoes">
+              <button
+                  className="botao-secundario"
+                  disabled={pagina === 0 || salvando !== null}
+                  onClick={() => setPagina(p => p - 1)}
+              >
+                Anterior
+              </button>
+
+              <span>
+        PÃ¡gina {pagina + 1} de {Math.max(1, dados.totalPages)}
+      </span>
+
+              <button
+                  className="botao-secundario"
+                  disabled={
+                      pagina + 1 >= dados.totalPages ||
+                      salvando !== null
+                  }
+                  onClick={() => setPagina(p => p + 1)}
+              >
+                PrÃ³xima
+              </button>
+            </div>
+          </>
+      )}
+
+      <button
+          className="link-botao"
+          disabled={carregando || salvando !== null}
+          onClick={() => setRevisao(v => v + 1)}
+      >
+        Atualizar painel
+      </button>
+    </div>
+  </section>;
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\pages\Cadastro.tsx =====
+
+import { useState, type FormEvent } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { authApi } from '../api/auth';
+import { ApiError } from '../api/client';
+import { useAuth } from '../auth/AuthContext';
+import { CampoTexto } from '../components/Campo';
+import { Aviso } from '../components/Aviso';
+import { formatarCpf, somenteDigitos } from '../utils/format';
+
+type Campos = 'nome' | 'email' | 'cpf' | 'endereco' | 'senha' | 'confirmacao';
+
+/**
+ * ValidaÃ§Ã£o aqui Ã© apenas de preenchimento (UX). As regras de verdade â€” CPF vÃ¡lido, e-mail Ãºnico,
+ * tamanho de senha â€” sÃ£o do backend, e os erros dele sÃ£o mostrados campo a campo.
+ */
+function validarPreenchimento(f: Record<Campos, string>): Partial<Record<Campos, string>> {
+  const e: Partial<Record<Campos, string>> = {};
+  if (!f.nome.trim()) e.nome = 'Informe o nome.';
+  if (!f.email.trim()) e.email = 'Informe o e-mail.';
+  if (somenteDigitos(f.cpf).length !== 11) e.cpf = 'O CPF tem 11 nÃºmeros.';
+  if (!f.senha) e.senha = 'Crie uma senha.';
+  if (f.senha && f.confirmacao !== f.senha) e.confirmacao = 'As senhas nÃ£o sÃ£o iguais.';
+  return e;
+}
+
+export function Cadastro() {
+  const { entrar } = useAuth();
+  const navigate = useNavigate();
+  const [f, setF] = useState<Record<Campos, string>>({ nome: '', email: '', cpf: '', endereco: '', senha: '', confirmacao: '' });
+  const [erros, setErros] = useState<Partial<Record<Campos, string>>>({});
+  const [erroGeral, setErroGeral] = useState<string | null>(null);
+  const [enviando, setEnviando] = useState(false);
+
+  const mudar = (campo: Campos) => (e: { target: { value: string } }) => {
+    const valor = campo === 'cpf' ? formatarCpf(e.target.value) : e.target.value;
+    setF((atual) => ({ ...atual, [campo]: valor }));
+    if (erros[campo]) setErros((atual) => ({ ...atual, [campo]: undefined }));
+  };
+
+  async function enviar(ev: FormEvent) {
+    ev.preventDefault();
+    setErroGeral(null);
+    const locais = validarPreenchimento(f);
+    setErros(locais);
+    if (Object.keys(locais).length) return;
+
+    setEnviando(true);
+    const cpf = somenteDigitos(f.cpf);
+    try {
+      await authApi.cadastrar({
+        nome: f.nome.trim(), email: f.email.trim(), cpf,
+        endereco: f.endereco.trim() || undefined, senha: f.senha,
+      });
+    } catch (err) {
+      setEnviando(false);
+      if (err instanceof ApiError) {
+        setErros(err.campos as Partial<Record<Campos, string>>);
+        setErroGeral(err.status === 400 ? 'Corrija os campos destacados.' : err.message);
+      } else setErroGeral('NÃ£o foi possÃ­vel concluir o cadastro.');
+      return;
+    }
+    // Cadastro criado: entra automaticamente. Se o login falhar, manda para a tela de entrar.
+    try {
+      await entrar(cpf, f.senha);
+      navigate('/nova-reclamacao', { replace: true });
+    } catch {
+      navigate('/entrar', { replace: true, state: { cadastrado: true } });
+    }
+  }
+
+  return (
+    <section className="auth-shell auth-shell-lg"><div className="auth-card">
+      <span className="auth-header-badge"><i className="fa-solid fa-user-plus"/> Novo Cadastro â€¢ CidadÃ£o</span><h1 className="auth-title">Criar sua conta</h1>
+      <p className="auth-subtitle">Com o cadastro vocÃª registra reclamaÃ§Ãµes e acompanha o andamento de cada protocolo.</p>
+      {erroGeral && <Aviso tipo="erro">{erroGeral}</Aviso>}
+      <form onSubmit={enviar} noValidate>
+        <CampoTexto rotulo="Nome completo" value={f.nome} onChange={mudar('nome')} erro={erros.nome} autoComplete="name" maxLength={150} required />
+        <div className="auth-grid-2"><CampoTexto rotulo="E-mail" type="email" value={f.email} onChange={mudar('email')} erro={erros.email} autoComplete="email" maxLength={180} required />
+        <CampoTexto rotulo="CPF" value={f.cpf} onChange={mudar('cpf')} erro={erros.cpf} inputMode="numeric" autoComplete="off" placeholder="000.000.000-00" required />
+        </div><CampoTexto rotulo="EndereÃ§o" opcional value={f.endereco} onChange={mudar('endereco')} erro={erros.endereco} autoComplete="street-address" maxLength={250}
+          ajuda="Usado para sugerir o local ao registrar uma reclamaÃ§Ã£o." />
+        <div className="auth-grid-2"><CampoTexto rotulo="Senha" type="password" value={f.senha} onChange={mudar('senha')} erro={erros.senha} autoComplete="new-password" maxLength={72}
+          ajuda="Entre 8 e 72 caracteres." required />
+        <CampoTexto rotulo="Confirme a senha" type="password" value={f.confirmacao} onChange={mudar('confirmacao')} erro={erros.confirmacao} autoComplete="new-password" maxLength={72} required />
+        </div><button type="submit" className="btn btn-full btn-top-gap" disabled={enviando}>{enviando ? 'Criando cadastroâ€¦' : 'Criar cadastro'}</button>
+      </form>
+      <p className="auth-footer-link">JÃ¡ tem cadastro? <Link to="/entrar">Entrar</Link></p>
+    </div></section>
+  );
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\pages\DetalheProtocolo.tsx =====
+
+import { useCallback, useEffect, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { ApiError } from '../api/client';
+import { protocolosApi } from '../api/protocolos';
+import type { Protocolo } from '../api/types';
+import { Aviso } from '../components/Aviso';
+import { Carregando } from '../components/Carregando';
+import { ReciboProtocolo } from '../components/ReciboProtocolo';
+import { TrilhaStatus } from '../components/TrilhaStatus';
+import { MapaLocalizacao } from '../components/mapa/MapaLocalizacao';
+import { GaleriaFotos } from '../components/anexos/GaleriaFotos';
+
+export function DetalheProtocolo() {
+  const { id } = useParams();
+  const idNumerico = Number(id);
+  const [protocolo, setProtocolo] = useState<Protocolo | null>(null);
+  const [erro, setErro] = useState<string | null>(null);
+  const [atualizando, setAtualizando] = useState(false);
+
+  const carregar = useCallback(async (signal?: AbortSignal) => {
+    if (!Number.isInteger(idNumerico) || idNumerico <= 0) { setErro('EndereÃ§o de protocolo invÃ¡lido.'); return; }
+    setErro(null); setAtualizando(true);
+    try {
+      setProtocolo(await protocolosApi.buscarPorId(idNumerico, signal));
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') return;
+      // 404 tambÃ©m cobre protocolos de outros cidadÃ£os: o backend nÃ£o revela se existem.
+      setErro(e instanceof ApiError && e.status === 404 ? 'Protocolo nÃ£o encontrado entre os seus.' : e instanceof ApiError ? e.message : 'NÃ£o foi possÃ­vel carregar o protocolo.');
+    } finally {
+      setAtualizando(false);
+    }
+  }, [idNumerico]);
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    carregar(ctrl.signal);
+    return () => ctrl.abort();
+  }, [carregar]);
+
+  return (
+    <section className="modal-overlay open"><div className="modal-content"><div className="modal-header-flex"><span className="modal-kicker">Prefeitura Conecta</span><Link to="/painel" className="modal-close-btn" aria-label="Fechar"><i className="fa-solid fa-xmark"/></Link></div>
+      <p className="voltar"><Link to="/meus-protocolos">Voltar para Meus protocolos</Link></p>
+      {erro && <Aviso tipo="erro">{erro}</Aviso>}
+      {!protocolo && !erro && <Carregando texto="Carregando protocoloâ€¦" />}
+      {protocolo && (
+        <>
+          <div className="cabecalho-pagina">
+            <h1>{protocolo.tipoProblema}</h1>
+            <button type="button" className="botao-secundario" onClick={() => carregar()} disabled={atualizando}>
+              {atualizando ? 'Atualizandoâ€¦' : 'Atualizar status'}
+            </button>
+          </div>
+          <div className="detalhe-grade">
+            <div className="detalhe-principal">
+              <ReciboProtocolo protocolo={protocolo} />
+              <section className="detalhe-fotos" aria-label="Fotografias da ocorrÃªncia">
+                <h2>Fotografias</h2>
+                <GaleriaFotos reclamacaoId={protocolo.reclamacaoId} />
+              </section>
+              {protocolo.latitude !== null && protocolo.longitude !== null && (
+                <section className="detalhe-mapa" aria-label="Local informado no mapa">
+                  <h2>Local informado</h2>
+                  <MapaLocalizacao coordenadas={{ latitude: Number(protocolo.latitude), longitude: Number(protocolo.longitude) }} />
+                </section>
+              )}
+            </div>
+            <aside className="detalhe-lateral">
+              <h2>Andamento</h2>
+              <TrilhaStatus status={protocolo.status} />
+              <p className="nota">O status Ã© atualizado pela prefeitura. Volte aqui para acompanhar.</p>
+            </aside>
+          </div>
+        </>
+      )}
+    </div></section>
+  );
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\pages\Entrar.tsx =====
+
+import { useState, type FormEvent } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { useAuth } from '../auth/AuthContext';
+import { ApiError } from '../api/client';
+import { CampoTexto } from '../components/Campo';
+import { Aviso } from '../components/Aviso';
+
+export function Entrar() {
+  const { entrar, sessaoExpirada } = useAuth();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const destino = (location.state as { de?: string } | null)?.de ?? '/';
+  const recemCadastrado = (location.state as { cadastrado?: boolean } | null)?.cadastrado;
+
+  const [login, setLogin] = useState('');
+  const [senha, setSenha] = useState('');
+  const [erro, setErro] = useState<string | null>(null);
+  const [enviando, setEnviando] = useState(false);
+
+  async function enviar(e: FormEvent) {
+    e.preventDefault();
+    if (!login.trim() || !senha) { setErro('Informe seu CPF ou e-mail e sua senha.'); return; }
+    setErro(null); setEnviando(true);
+    try {
+      await entrar(login.trim(), senha);
+      navigate(destino, { replace: true });
+    } catch (err) {
+      setErro(err instanceof ApiError ? err.message : 'NÃ£o foi possÃ­vel entrar.');
+    } finally {
+      setEnviando(false);
+    }
+  }
+
+  return (
+    <section className="auth-shell"><div className="auth-card">
+      <span className="auth-header-badge"><i className="fa-solid fa-city"/> Prefeitura Conecta â€¢ ConexÃ£o Cidade</span><h1 className="auth-title">Entrar na plataforma</h1>
+      <p className="auth-subtitle">Acompanhe suas solicitaÃ§Ãµes e registre novos problemas na sua rua ou bairro.</p>
+      {sessaoExpirada && <Aviso>Sua sessÃ£o expirou. Entre novamente para continuar.</Aviso>}
+      {recemCadastrado && <Aviso tipo="sucesso">Cadastro concluÃ­do. Entre com seu CPF ou e-mail e a senha que vocÃª criou.</Aviso>}
+      {erro && <Aviso tipo="erro">{erro}</Aviso>}
+      <form onSubmit={enviar} noValidate>
+        <CampoTexto rotulo="CPF ou e-mail" value={login} onChange={(e) => setLogin(e.target.value)}
+          autoComplete="username" required autoFocus />
+        <CampoTexto rotulo="Senha" type="password" value={senha} onChange={(e) => setSenha(e.target.value)}
+          autoComplete="current-password" required />
+        <button type="submit" className="btn btn-full btn-top-gap" disabled={enviando}>{enviando ? 'Entrandoâ€¦' : 'Entrar'}</button>
+      </form>
+      <p className="auth-footer-link">Ainda nÃ£o tem cadastro? <Link to="/cadastro">Criar cadastro</Link></p>
+    </div></section>
+  );
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\pages\MeusProtocolos.tsx =====
+
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { ApiError } from '../api/client';
+import { protocolosApi } from '../api/protocolos';
+import type { Protocolo, StatusProtocolo } from '../api/types';
+import { useAuth } from '../auth/AuthContext';
+import { Aviso } from '../components/Aviso';
+import { Carregando } from '../components/Carregando';
+import { SeloStatus } from '../components/SeloStatus';
+import { formatarData, ORDEM_STATUS, STATUS_INFO } from '../utils/format';
+
+export function MeusProtocolos({ painel = false }: { painel?: boolean }) {
+  const { usuario } = useAuth();
+  const navigate = useNavigate();
+  const [lista, setLista] = useState<Protocolo[] | null>(null);
+  const [erro, setErro] = useState<string | null>(null);
+  const [atualizando, setAtualizando] = useState(false);
+  const [filtro, setFiltro] = useState<StatusProtocolo | 'TODOS'>('TODOS');
+  const [codigo, setCodigo] = useState('');
+  const [erroBusca, setErroBusca] = useState<string | null>(null);
+  const [buscando, setBuscando] = useState(false);
+
+  const carregar = useCallback(async (signal?: AbortSignal) => {
+    if (!usuario) return;
+    setErro(null); setAtualizando(true);
+    try {
+      setLista(await protocolosApi.listarDoUsuario(usuario.id, signal));
+    } catch (e) {
+      if ((e as Error).name !== 'AbortError') setErro(e instanceof ApiError ? e.message : 'NÃ£o foi possÃ­vel carregar seus protocolos.');
+    } finally {
+      setAtualizando(false);
+    }
+  }, [usuario]);
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    carregar(ctrl.signal);
+    return () => ctrl.abort();
+  }, [carregar]);
+
+  async function buscar(e: FormEvent) {
+    e.preventDefault();
+    setErroBusca(null);
+    if (!codigo.trim()) { setErroBusca('Digite o nÃºmero do protocolo.'); return; }
+    setBuscando(true);
+    try {
+      const p = await protocolosApi.buscarPorCodigo(codigo);
+      navigate(`/meus-protocolos/${p.id}`);
+    } catch (err) {
+      setErroBusca(err instanceof ApiError && err.status === 404
+        ? 'NÃ£o hÃ¡ protocolo seu com esse nÃºmero. Confira se digitou corretamente.'
+        : err instanceof ApiError ? err.message : 'NÃ£o foi possÃ­vel buscar.');
+    } finally {
+      setBuscando(false);
+    }
+  }
+
+  const visiveis = (lista ?? []).filter((p) => (filtro === 'TODOS' || p.status === filtro) && (!painel || p.status !== 'CONCLUIDO'));
+  const contagem = (s: StatusProtocolo) => (lista ?? []).filter((p) => p.status === s).length;
+
+  return (
+    <section>
+      {painel && <><div className="informativo-banner"><svg className="informativo-bg-art" viewBox="0 0 1200 180" preserveAspectRatio="none" aria-hidden="true"><ellipse cx="640" cy="6" rx="115" ry="22" fill="#fff" opacity=".85"/><path d="M0 148 Q 220 112 460 146 T 940 140 T 1200 148 L 1200 180 L 0 180 Z" fill="#b7d894" opacity=".7"/><path d="M0 156 Q 170 118 330 152 Q 560 170 830 142 Q 1030 122 1200 152 L 1200 180 L 0 180 Z" fill="#6b9619"/></svg><div className="informativo-content"><div><span className="informativo-tag"><i className="fa-solid fa-bullhorn"/> Informativo â€¢ ConexÃ£o Cidade</span><h2 className="informativo-titulo">Acompanhe as solicitaÃ§Ãµes de zeladoria urbana</h2><p className="informativo-texto">Acompanhe seu protocolo por aqui ou registre novas ocorrÃªncias.</p></div></div></div><div className="cidadao-topbar"><div><h1 className="page-heading">OlÃ¡, {usuario?.nome.split(' ')[0]}.</h1><p className="page-date">{new Date().toLocaleDateString('pt-BR',{dateStyle:'long'})}</p></div><Link to="/nova-reclamacao" className="btn-nova-solicitacao-hero"><i className="fa-solid fa-plus"/> Abrir nova solicitaÃ§Ã£o</Link></div></>}
+      <div className="card card-compact"><h3 className="section-card-title">{painel ? 'Protocolos em Andamento' : 'Meus Protocolos'}</h3>
+      <div className="cabecalho-pagina">
+        <div/>
+        <button type="button" className="botao-secundario" onClick={() => carregar()} disabled={atualizando}>
+          {atualizando ? 'Atualizandoâ€¦' : 'Atualizar'}
+        </button>
+      </div>
+
+      <form className="busca" onSubmit={buscar} role="search">
+        <label htmlFor="busca-codigo">Buscar pelo nÃºmero</label>
+        <div className="busca-linha">
+          <input id="busca-codigo" value={codigo} onChange={(e) => setCodigo(e.target.value)} placeholder="PC-20261115-A1B2C3D4"
+            aria-describedby={erroBusca ? 'busca-erro' : undefined} autoComplete="off" spellCheck={false} />
+          <button type="submit" className="botao" disabled={buscando}>{buscando ? 'Buscandoâ€¦' : 'Buscar'}</button>
+        </div>
+        {erroBusca && <p className="campo-erro" id="busca-erro">{erroBusca}</p>}
+      </form>
+
+      {erro && <Aviso tipo="erro">{erro}</Aviso>}
+      {!lista && !erro && <Carregando texto="Carregando seus protocolosâ€¦" />}
+
+      {lista && lista.length === 0 && (
+        <div className="vazio">
+          <p>VocÃª ainda nÃ£o registrou nenhuma reclamaÃ§Ã£o.</p>
+          <Link to="/nova-reclamacao" className="botao">Registrar reclamaÃ§Ã£o</Link>
+        </div>
+      )}
+
+      {lista && lista.length > 0 && (
+        <>
+          <div className="filtros mvp-status-grid" role="group" aria-label="Filtrar por status">
+            <button type="button" aria-pressed={filtro === 'TODOS'} onClick={() => setFiltro('TODOS')}><strong>{lista.length}</strong><span>Todos</span></button>
+            {ORDEM_STATUS.map((s) => (
+              <button key={s} type="button" aria-pressed={filtro === s} onClick={() => setFiltro(s)}>
+                <strong>{contagem(s)}</strong><span>{STATUS_INFO[s].rotulo}</span>
+              </button>
+            ))}
+          </div>
+          {visiveis.length === 0
+            ? <p className="sem-resultado">Nenhum protocolo com esse status.</p>
+            : (
+              <div><div className="protocols-table-header"><div>NÃºmero do protocolo</div><div>Status</div><div>Atualizado em</div><div>SolicitaÃ§Ã£o feita em</div></div>
+                {visiveis.map((p) => (
+                  <div key={p.id}>
+                    <Link to={`/meus-protocolos/${p.id}`} className="protocol-row-card">
+                      <div className="protocol-info-cell"><i className="fa-solid fa-file-lines"/><div><div className="protocol-id-value">{p.codigo}</div><div className="protocol-meta-label">{p.tipoProblema}</div></div></div><SeloStatus status={p.status}/><span className="protocol-date-value">NÃ£o disponÃ­vel</span><span className="protocol-date-value">{formatarData(p.criadoEm,false)}</span>
+                    </Link>
+                  </div>
+                ))}
+              </div>
+            )}
+        </>
+      )}
+    </div></section>
+  );
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\pages\NaoEncontrada.tsx =====
+
+import { Link } from 'react-router-dom';
+export function NaoEncontrada() {
+  return (
+    <section className="cartao-estreito">
+      <h1>PÃ¡gina nÃ£o encontrada</h1>
+      <p className="introducao">O endereÃ§o digitado nÃ£o existe neste painel.</p>
+      <Link to="/" className="botao">Ir para o inÃ­cio</Link>
+    </section>
+  );
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\pages\NovaReclamacao.tsx =====
+
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { Link } from 'react-router-dom';
+import { agruparPorArea, catalogoApi } from '../api/catalogo';
+import { ApiError } from '../api/client';
+import { protocolosApi } from '../api/protocolos';
+import type { Anexo, Categoria, Protocolo } from '../api/types';
+import { anexosApi } from '../api/anexos';
+import { liberarFotos, SeletorFotos, type FotoSelecionada } from '../components/anexos/SeletorFotos';
+import { CampoAreaTexto, CampoSelecao } from '../components/Campo';
+import { Aviso } from '../components/Aviso';
+import { Carregando } from '../components/Carregando';
+import { ReciboProtocolo } from '../components/ReciboProtocolo';
+import { SeletorLocalizacao } from '../components/mapa/SeletorLocalizacao';
+import {
+  CamposEndereco, ENDERECO_VAZIO, validarEndereco, type CampoEndereco, type EnderecoForm,
+} from '../components/endereco/CamposEndereco';
+import { buscarCoordenadasPorEndereco } from '../api/geocodificacao';
+import { somenteDigitos } from '../utils/format';
+import type { Coordenadas } from '../utils/geo';
+
+const MAX_DESCRICAO = 5000;
+type Campos = 'area' | 'categoriaId' | 'descricao' | CampoEndereco | 'latitude' | 'longitude';
+/** Espera o endereÃ§o parar de mudar antes de procurar a rua no mapa (respeita o limite do Nominatim). */
+const ESPERA_MAPA_MS = 900;
+
+function ModalReclamacao({
+                           children,
+                         }: {
+  children: ReactNode;
+}) {
+  return createPortal(
+      <section className="reclamacao-overlay">
+        <div
+            className="reclamacao-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="ReclamaÃ§Ã£o"
+        >
+          {children}
+        </div>
+      </section>,
+      document.body
+  );
+}
+
+
+export function NovaReclamacao() {
+  const [categorias, setCategorias] = useState<Categoria[] | null>(null);
+  const [erroCatalogo, setErroCatalogo] = useState<string | null>(null);
+  const [tentativa, setTentativa] = useState(0);
+
+  const [area, setArea] = useState('');
+  const [categoriaId, setCategoriaId] = useState('');
+  const [descricao, setDescricao] = useState('');
+  const [endereco, setEndereco] = useState<EnderecoForm>(ENDERECO_VAZIO);
+  const [localizacao, setLocalizacao] = useState<Coordenadas | null>(null);
+  const [centroSugerido, setCentroSugerido] = useState<Coordenadas | null>(null);
+  const [erros, setErros] = useState<Partial<Record<Campos, string>>>({});
+  const [erroGeral, setErroGeral] = useState<string | null>(null);
+  /** null = parado; 'registrando' = criando a reclamaÃ§Ã£o; 'fotos' = enviando as fotos. */
+  const [fase, setFase] = useState<null | 'registrando' | 'fotos'>(null);
+  const enviando = fase !== null;
+  const [protocolo, setProtocolo] = useState<Protocolo | null>(null);
+  const [fotos, setFotos] = useState<FotoSelecionada[]>([]);
+  const [anexosEnviados, setAnexosEnviados] = useState<Anexo[] | null>(null);
+  const [erroFotos, setErroFotos] = useState<string | null>(null);
+  // Libera as miniaturas (URLs locais) ao sair da tela.
+  const fotosRef = useRef(fotos);
+  fotosRef.current = fotos;
+  useEffect(() => () => liberarFotos(fotosRef.current), []);
+  const tituloResultado = useRef<HTMLHeadingElement>(null);
+
+  // CatÃ¡logo carregado do backend sempre que a tela abre (nada fixo no frontend).
+  useEffect(() => {
+    const ctrl = new AbortController();
+    setErroCatalogo(null); setCategorias(null);
+    catalogoApi.listar(ctrl.signal)
+      .then(setCategorias)
+      .catch((e) => { if (e.name !== 'AbortError') setErroCatalogo(e instanceof ApiError ? e.message : 'NÃ£o foi possÃ­vel carregar as opÃ§Ãµes.'); });
+    return () => ctrl.abort();
+  }, [tentativa]);
+
+  const areas = useMemo(() => agruparPorArea(categorias ?? []), [categorias]);
+  const tiposDaArea = areas.find((a) => a.codigoArea === area)?.tipos ?? [];
+
+  useEffect(() => { if (protocolo) tituloResultado.current?.focus(); }, [protocolo]);
+
+  // Com rua + cidade + UF preenchidas (pelo CEP ou Ã  mÃ£o), procura a rua para o mapa abrir no lugar certo.
+  const chaveRua = endereco.logradouro.trim() && endereco.cidade.trim() && endereco.uf
+    ? `${endereco.logradouro.trim()}|${endereco.numero.trim()}|${endereco.cidade.trim()}|${endereco.uf}` : '';
+  useEffect(() => {
+    if (!chaveRua) { setCentroSugerido(null); return; }
+    const ctrl = new AbortController();
+    const t = setTimeout(() => {
+      buscarCoordenadasPorEndereco(
+        { logradouro: endereco.logradouro.trim(), numero: endereco.numero, cidade: endereco.cidade.trim(), uf: endereco.uf },
+        ctrl.signal,
+      ).then((c) => { if (c) setCentroSugerido(c); }).catch(() => { /* cancelado */ });
+    }, ESPERA_MAPA_MS);
+    return () => { clearTimeout(t); ctrl.abort(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chaveRua]);
+
+  async function enviar(e: FormEvent) {
+    e.preventDefault();
+    setErroGeral(null);
+    const locais: Partial<Record<Campos, string>> = {};
+    if (!area) locais.area = 'Escolha a Ã¡rea.';
+    if (!categoriaId) locais.categoriaId = 'Escolha o tipo de problema.';
+    if (!descricao.trim()) locais.descricao = 'Descreva o problema.';
+    Object.assign(locais, validarEndereco(endereco));
+    setErros(locais);
+    if (Object.keys(locais).length) return;
+
+    setFase('registrando');
+    let p: Protocolo;
+    try {
+      p = await protocolosApi.registrarReclamacao({
+        categoriaId: Number(categoriaId), descricao: descricao.trim(),
+        cep: somenteDigitos(endereco.cep), logradouro: endereco.logradouro.trim(), numero: endereco.numero.trim(),
+        complemento: endereco.complemento.trim() || undefined, bairro: endereco.bairro.trim(),
+        cidade: endereco.cidade.trim(), uf: endereco.uf, referencia: endereco.referencia.trim() || undefined,
+        ...(localizacao ? { latitude: localizacao.latitude, longitude: localizacao.longitude } : {}),
+      });
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setErros(err.campos as Partial<Record<Campos, string>>);
+        setErroGeral(err.message);
+      } else setErroGeral('NÃ£o foi possÃ­vel registrar a reclamaÃ§Ã£o.');
+      setFase(null);
+      return;
+    }
+    // A reclamaÃ§Ã£o jÃ¡ estÃ¡ registrada. As fotos vÃ£o em seguida; se falharem, o protocolo nÃ£o se perde
+    // e o cidadÃ£o pode tentar enviar as fotos de novo na tela do protocolo.
+    if (fotos.length) await enviarFotos(p.reclamacaoId);
+    setFase(null);
+    setProtocolo(p);
+  }
+
+  async function enviarFotos(reclamacaoId: number) {
+    setFase('fotos'); setErroFotos(null);
+    try {
+      setAnexosEnviados(await anexosApi.enviar(reclamacaoId, fotos.map((f) => f.arquivo)));
+    } catch (err) {
+      setErroFotos(err instanceof ApiError ? err.message : 'NÃ£o foi possÃ­vel enviar as fotos.');
+    } finally {
+      setFase(null);
+    }
+  }
+
+  function novaReclamacao() {
+    liberarFotos(fotos); setFotos([]); setAnexosEnviados(null); setErroFotos(null);
+    setProtocolo(null); setArea(''); setCategoriaId(''); setDescricao(''); setEndereco(ENDERECO_VAZIO); setLocalizacao(null); setCentroSugerido(null); setErros({});
+  }
+
+  if (protocolo) {
+    return (
+        <ModalReclamacao>
+          <div className="modal-header-flex">
+            <span className="modal-kicker">Prefeitura Conecta</span>
+            <Link to="/painel" className="modal-close-btn" aria-label="Fechar">
+              <i className="fa-solid fa-xmark"/>
+            </Link>
+          </div>
+
+          <h1 ref={tituloResultado} tabIndex={-1}>ReclamaÃ§Ã£o registrada</h1>
+        <p className="introducao">Guarde o nÃºmero do protocolo para acompanhar o atendimento.</p>
+        <ReciboProtocolo protocolo={protocolo} />
+        {anexosEnviados && anexosEnviados.length > 0 && (
+          <section className="fotos-enviadas" aria-label="Fotografias anexadas">
+            <h2>Fotografias anexadas</h2>
+            <ul className="galeria">
+              {fotos.map((f) => (
+                <li key={f.id}>
+                  <img src={f.url} alt={f.arquivo.name} className="foto-miniatura galeria-estatica" />
+                  <span className="foto-nome" title={f.arquivo.name}>{f.arquivo.name}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+        {erroFotos && (
+          <div className="fotos-falha">
+            <Aviso tipo="erro">
+              A reclamaÃ§Ã£o foi registrada, mas as fotos nÃ£o foram enviadas. Motivo: {erroFotos}
+            </Aviso>
+            <SeletorFotos fotos={fotos} onChange={setFotos} enviando={fase === 'fotos'} />
+            <div className="acoes">
+              <button type="button" className="botao" disabled={!fotos.length || enviando}
+                onClick={() => enviarFotos(protocolo.reclamacaoId)}>
+                {fase === 'fotos' ? 'Enviando fotosâ€¦' : 'Tentar enviar as fotos novamente'}
+              </button>
+            </div>
+          </div>
+        )}
+          <div className="acoes">
+            <Link to={`/meus-protocolos/${protocolo.id}`} className="botao">Acompanhar este protocolo</Link>
+            <button type="button" className="botao-secundario" onClick={novaReclamacao}>Registrar outra reclamaÃ§Ã£o</button>
+          </div>
+        </ModalReclamacao>
+    );
+  }
+
+  return (
+      <ModalReclamacao>
+        <div className="modal-header-flex">
+          <span className="modal-kicker">Prefeitura Conecta</span>
+          <Link to="/painel" className="modal-close-btn" aria-label="Fechar">
+            <i className="fa-solid fa-xmark"/>
+          </Link>
+        </div>
+
+        <h1>Nova reclamaÃ§Ã£o</h1>
+        <p className="introducao">Escolha o tipo de problema, descreva o que estÃ¡ acontecendo e informe o endereÃ§o pelo CEP.</p>
+
+      {erroCatalogo && (
+        <Aviso tipo="erro">
+          {erroCatalogo}{' '}
+          <button type="button" className="link-botao" onClick={() => setTentativa((t) => t + 1)}>Tentar de novo</button>
+        </Aviso>
+      )}
+      {!categorias && !erroCatalogo && <Carregando texto="Carregando tipos de problemaâ€¦" />}
+      {categorias && categorias.length === 0 && <Aviso>Nenhum tipo de problema estÃ¡ disponÃ­vel no momento.</Aviso>}
+
+      {categorias && categorias.length > 0 && (
+        <form onSubmit={enviar} noValidate className="formulario">
+          {erroGeral && <Aviso tipo="erro">{erroGeral}</Aviso>}
+          <div className="grade-2">
+            <CampoSelecao rotulo="Ãrea" value={area} erro={erros.area} required
+              onChange={(e) => { setArea(e.target.value); setCategoriaId(''); setErros((x) => ({ ...x, area: undefined })); }}>
+              <option value="">Selecione</option>
+              {areas.map((a) => <option key={a.codigoArea} value={a.codigoArea}>{a.nomeArea}</option>)}
+            </CampoSelecao>
+            <CampoSelecao rotulo="Tipo de problema" value={categoriaId} erro={erros.categoriaId} required disabled={!area}
+              ajuda={!area ? 'Escolha a Ã¡rea primeiro.' : undefined}
+              onChange={(e) => { setCategoriaId(e.target.value); setErros((x) => ({ ...x, categoriaId: undefined })); }}>
+              <option value="">Selecione</option>
+              {tiposDaArea.map((t) => <option key={t.id} value={t.id}>{t.nomeTipo}</option>)}
+            </CampoSelecao>
+          </div>
+          <CampoAreaTexto rotulo="DescriÃ§Ã£o" value={descricao} erro={erros.descricao} rows={5} maxLength={MAX_DESCRICAO} required
+            placeholder="Ex.: buraco grande perto da faixa de pedestres, jÃ¡ causou acidente com moto."
+            ajuda={`${descricao.length} de ${MAX_DESCRICAO} caracteres`}
+            onChange={(e) => { setDescricao(e.target.value); setErros((x) => ({ ...x, descricao: undefined })); }} />
+          <CamposEndereco valor={endereco} onChange={setEndereco} erros={erros}
+            onLimparErro={(c) => setErros((x) => ({ ...x, [c]: undefined }))} />
+          <SeletorLocalizacao valor={localizacao} onChange={setLocalizacao} centroSugerido={centroSugerido} />
+          <SeletorFotos fotos={fotos} onChange={setFotos} enviando={fase === 'fotos'} />
+          {(erros.latitude || erros.longitude) && <p className="campo-erro">{erros.latitude ?? erros.longitude}</p>}
+          <div className="acoes">
+            <button type="submit" className="botao" disabled={enviando}>{fase === 'registrando' ? 'Registrandoâ€¦' : fase === 'fotos' ? 'Enviando fotosâ€¦' : 'Registrar reclamaÃ§Ã£o'}</button>
+          </div>
+        </form>
+      )}
+      </ModalReclamacao>
+  );
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\utils\format.test.ts =====
+
+import { describe, expect, it } from 'vitest';
+import { formatarCep, UFS, rotuloStatus } from './format';
+import { formatarCoordenadas, linkGoogleMaps } from './geo';
+
+describe('formataÃ§Ã£o', () => {
+  it('exibe os nomes do MVP 2.0 sem alterar os status da API', () => {
+    expect(rotuloStatus('EM_ANALISE')).toBe('Recebida');
+    expect(rotuloStatus('EM_ABERTO')).toBe('Em execuÃ§Ã£o');
+    expect(rotuloStatus('CONCLUIDO')).toBe('ConcluÃ­da');
+  });
+  it('mascara o CEP enquanto digita', () => {
+    expect(formatarCep('01001')).toBe('01001');
+    expect(formatarCep('010010')).toBe('01001-0');
+    expect(formatarCep('01001000123')).toBe('01001-000');
+    expect(formatarCep('01.001-000')).toBe('01001-000');
+  });
+  it('tem as 27 UFs', () => { expect(UFS).toHaveLength(27); });
+  it('gera link do Google Maps e formata coordenadas', () => {
+    const c = { latitude: -23.55052, longitude: -46.6333 };
+    expect(linkGoogleMaps(c)).toBe('https://www.google.com/maps/search/?api=1&query=-23.55052,-46.6333');
+    expect(formatarCoordenadas(c)).toBe('-23.550520, -46.633300');
+  });
+});
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\utils\format.ts =====
+
+import type { StatusProtocolo } from '../api/types';
+
+export const somenteDigitos = (v: string) => v.replace(/\D/g, '');
+
+/** 52998224725 -> 529.982.247-25 (mÃ¡scara visual; o backend recebe sÃ³ dÃ­gitos). */
+export function formatarCpf(v: string): string {
+  const d = somenteDigitos(v).slice(0, 11);
+  return d
+    .replace(/^(\d{3})(\d)/, '$1.$2')
+    .replace(/^(\d{3})\.(\d{3})(\d)/, '$1.$2.$3')
+    .replace(/\.(\d{3})(\d{1,2})$/, '.$1-$2');
+}
+
+/** 01001000 -> 01001-000 (mÃ¡scara visual; o backend aceita com ou sem hÃ­fen). */
+export function formatarCep(v: string): string {
+  const d = somenteDigitos(v).slice(0, 8);
+  return d.length > 5 ? `${d.slice(0, 5)}-${d.slice(5)}` : d;
+}
+
+export const UFS = ['AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MT', 'MS', 'MG', 'PA', 'PB', 'PR', 'PE', 'PI', 'RJ', 'RN', 'RS', 'RO', 'RR', 'SC', 'SP', 'SE', 'TO'] as const;
+
+/**
+ * O backend envia LocalDateTime sem fuso (ex.: 2026-11-15T12:00:00.123456), no horÃ¡rio do servidor.
+ * Interpretamos como horÃ¡rio local e limitamos a fraÃ§Ã£o a milissegundos para o Date aceitar.
+ */
+export function parseDataBackend(v: string): Date {
+  const [base, frac] = v.split('.');
+  return new Date(frac ? `${base}.${frac.slice(0, 3)}` : base);
+}
+
+export function formatarData(v: string, comHora = true): string {
+  const d = parseDataBackend(v);
+  if (Number.isNaN(d.getTime())) return v;
+  return d.toLocaleString('pt-BR', comHora
+    ? { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }
+    : { day: '2-digit', month: '2-digit', year: 'numeric' });
+}
+
+export const STATUS_INFO: Record<StatusProtocolo, { rotulo: string; explicacao: string }> = {
+  EM_ANALISE: { rotulo: 'Recebida', explicacao: 'A prefeitura recebeu sua solicitaÃ§Ã£o e estÃ¡ verificando as informaÃ§Ãµes.' },
+  EM_ABERTO: { rotulo: 'Em execuÃ§Ã£o', explicacao: 'A solicitaÃ§Ã£o foi aceita e aguarda atendimento pela equipe responsÃ¡vel.' },
+  CONCLUIDO: { rotulo: 'ConcluÃ­da', explicacao: 'O atendimento foi finalizado.' },
+};
+export const ORDEM_STATUS: StatusProtocolo[] = ['EM_ANALISE', 'EM_ABERTO', 'CONCLUIDO'];
+
+export const rotuloStatus = (s: string) => STATUS_INFO[s as StatusProtocolo]?.rotulo ?? s;
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\utils\fotos.test.ts =====
+
+import { describe, expect, it } from 'vitest';
+import { formatarTamanho, MAX_BYTES_FOTO, validarFotos } from './fotos';
+
+const arquivo = (nome: string, tamanho: number, tipo: string, modificado = 1) =>
+  new File([new Uint8Array(tamanho)], nome, { type: tipo, lastModified: modificado });
+
+describe('validarFotos', () => {
+  it('aceita JPG, JPEG e PNG (extensÃ£o em qualquer caixa)', () => {
+    const r = validarFotos([arquivo('a.jpg', 10, 'image/jpeg'), arquivo('b.JPEG', 10, 'image/jpeg'), arquivo('c.png', 10, 'image/png')], []);
+    expect(r.aceitas.map((f) => f.name)).toEqual(['a.jpg', 'b.JPEG', 'c.png']);
+    expect(r.erros).toEqual([]);
+  });
+  it('recusa outros formatos, mesmo se o nome terminar em .jpg com tipo diferente', () => {
+    const r = validarFotos([arquivo('a.gif', 10, 'image/gif'), arquivo('b.heic', 10, ''), arquivo('c.jpg', 10, 'application/pdf')], []);
+    expect(r.aceitas).toEqual([]);
+    expect(r.erros).toHaveLength(3);
+    expect(r.erros[0]).toMatch(/a\.gif: formato nÃ£o aceito/);
+  });
+  it('recusa acima de 5 MB e arquivo vazio', () => {
+    const r = validarFotos([arquivo('grande.jpg', MAX_BYTES_FOTO + 1, 'image/jpeg'), arquivo('vazio.png', 0, 'image/png'),
+      arquivo('limite.jpg', MAX_BYTES_FOTO, 'image/jpeg')], []);
+    expect(r.aceitas.map((f) => f.name)).toEqual(['limite.jpg']);
+    expect(r.erros[0]).toMatch(/grande\.jpg: tem 5,0 MB\. O limite Ã© 5 MB/);
+    expect(r.erros[1]).toMatch(/vazio/);
+  });
+  it('respeita o limite de 5 contando as jÃ¡ selecionadas e avisa quais ficaram de fora', () => {
+    const ja = [1, 2, 3].map((i) => arquivo(`ja${i}.jpg`, 10, 'image/jpeg', i));
+    const novas = [4, 5, 6].map((i) => arquivo(`nova${i}.jpg`, 10, 'image/jpeg', i));
+    const r = validarFotos(novas, ja);
+    expect(r.aceitas.map((f) => f.name)).toEqual(['nova4.jpg', 'nova5.jpg']);
+    expect(r.erros).toEqual(['Limite de 5 fotos por reclamaÃ§Ã£o. NÃ£o foram adicionadas: nova6.jpg.']);
+  });
+  it('ignora a mesma foto escolhida duas vezes', () => {
+    const f = arquivo('a.jpg', 10, 'image/jpeg', 7);
+    const r = validarFotos([arquivo('a.jpg', 10, 'image/jpeg', 7)], [f]);
+    expect(r.aceitas).toEqual([]);
+    expect(r.erros[0]).toMatch(/jÃ¡ foi selecionada/);
+  });
+});
+
+describe('formatarTamanho', () => {
+  it('formata em B, KB e MB', () => {
+    expect(formatarTamanho(500)).toBe('500 B');
+    expect(formatarTamanho(2048)).toBe('2 KB');
+    expect(formatarTamanho(3.5 * 1024 * 1024)).toBe('3,5 MB');
+  });
+});
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\utils\fotos.ts =====
+
+/**
+ * Regras das fotos no navegador (para avisar o cidadÃ£o ANTES de enviar).
+ * O backend valida tudo de novo, inclusive o conteÃºdo real do arquivo: estas regras sÃ£o sÃ³ de usabilidade.
+ */
+export const MAX_FOTOS = 5;
+export const MAX_BYTES_FOTO = 5 * 1024 * 1024;
+export const EXTENSOES_FOTO = ['jpg', 'jpeg', 'png'];
+export const TIPOS_FOTO = ['image/jpeg', 'image/png'];
+/** Valor do atributo accept do <input type="file">. */
+export const ACCEPT_FOTOS = 'image/jpeg,image/png,.jpg,.jpeg,.png';
+
+export function formatarTamanho(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1).replace('.', ',')} MB`;
+}
+
+const extensao = (nome: string) => (nome.includes('.') ? nome.split('.').pop()!.toLowerCase() : '');
+
+export interface ResultadoValidacao {
+  aceitas: File[];
+  erros: string[];
+}
+
+/**
+ * Filtra os arquivos escolhidos: formato (JPG/JPEG/PNG), tamanho (atÃ© 5 MB), repetidos e limite total de 5.
+ * @param jaSelecionadas fotos que jÃ¡ estÃ£o na lista (contam para o limite e para detectar repetidas)
+ */
+export function validarFotos(novas: File[], jaSelecionadas: File[]): ResultadoValidacao {
+  const aceitas: File[] = [];
+  const erros: string[] = [];
+  const chave = (f: File) => `${f.name}|${f.size}|${f.lastModified}`;
+  const existentes = new Set(jaSelecionadas.map(chave));
+  const foraDoLimite: string[] = [];
+
+  for (const f of novas) {
+    const formatoOk = EXTENSOES_FOTO.includes(extensao(f.name)) && (f.type === '' || TIPOS_FOTO.includes(f.type));
+    if (!formatoOk) { erros.push(`${f.name}: formato nÃ£o aceito. Use JPG, JPEG ou PNG.`); continue; }
+    if (f.size > MAX_BYTES_FOTO) { erros.push(`${f.name}: tem ${formatarTamanho(f.size)}. O limite Ã© 5 MB por foto.`); continue; }
+    if (f.size === 0) { erros.push(`${f.name}: o arquivo estÃ¡ vazio.`); continue; }
+    if (existentes.has(chave(f))) { erros.push(`${f.name}: esta foto jÃ¡ foi selecionada.`); continue; }
+    if (jaSelecionadas.length + aceitas.length >= MAX_FOTOS) { foraDoLimite.push(f.name); continue; }
+    existentes.add(chave(f));
+    aceitas.push(f);
+  }
+  if (foraDoLimite.length) {
+    erros.push(`Limite de ${MAX_FOTOS} fotos por reclamaÃ§Ã£o. NÃ£o foram adicionadas: ${foraDoLimite.join(', ')}.`);
+  }
+  return { aceitas, erros };
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\utils\geo.ts =====
+
+/** UtilitÃ¡rios de coordenadas. Nenhuma regra de negÃ³cio: a validaÃ§Ã£o final Ã© do backend. */
+
+export interface Coordenadas {
+  latitude: number;
+  longitude: number;
+}
+
+/** Link que abre o ponto no Google Maps (funciona sem chave de API). */
+export function linkGoogleMaps({ latitude, longitude }: Coordenadas): string {
+  return `https://www.google.com/maps/search/?api=1&query=${latitude},${longitude}`;
+}
+
+export function formatarCoordenadas({ latitude, longitude }: Coordenadas): string {
+  return `${latitude.toFixed(6)}, ${longitude.toFixed(6)}`;
+}
+
+/** Formato [lat, lng] usado pelo Leaflet. */
+export const paraLatLng = (c: Coordenadas): [number, number] => [c.latitude, c.longitude];
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\App.tsx =====
+
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { AuthProvider, useAuth } from './auth/AuthContext';
+import { RotaProtegida, RotaPublica, RotaAdmin } from './auth/rotas';
+import { Layout } from './components/Layout';
+import { Carregando } from './components/Carregando';
+import { Entrar } from './pages/Entrar';
+import { Cadastro } from './pages/Cadastro';
+import { NovaReclamacao } from './pages/NovaReclamacao';
+import { MeusProtocolos } from './pages/MeusProtocolos';
+import { DetalheProtocolo } from './pages/DetalheProtocolo';
+import { NaoEncontrada } from './pages/NaoEncontrada';
+
+import { Admin } from './pages/Admin';
+
+function Inicio() {
+  const { usuario, carregando } = useAuth();
+  if (carregando) return <Carregando />;
+  return <Navigate to={usuario ? (usuario.tipoUsuario === 'ADMIN' ? '/admin' : '/painel') : '/entrar'} replace />;
+}
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <BrowserRouter>
+        <Routes>
+          <Route element={<Layout />}>
+            <Route index element={<Inicio />} />
+            <Route element={<RotaPublica />}>
+              <Route path="entrar" element={<Entrar />} />
+              <Route path="cadastro" element={<Cadastro />} />
+            </Route>
+            <Route element={<RotaProtegida />}>
+              <Route element={<RotaAdmin />}><Route path="admin" element={<Admin />} /></Route>
+              <Route path="painel" element={<MeusProtocolos painel />} />
+              <Route path="nova-reclamacao" element={<NovaReclamacao />} />
+              <Route path="meus-protocolos" element={<MeusProtocolos />} />
+              <Route path="meus-protocolos/:id" element={<DetalheProtocolo />} />
+            </Route>
+            <Route path="*" element={<NaoEncontrada />} />
+          </Route>
+        </Routes>
+      </BrowserRouter>
+    </AuthProvider>
+  );
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\config.ts =====
+
+/**
+ * ConfiguraÃ§Ã£o do frontend lida das variÃ¡veis VITE_* (arquivo .env.local â€” veja .env.example).
+ * Tudo que comeÃ§a com VITE_ vai para o navegador: nunca coloque senhas aqui.
+ *
+ * EndereÃ§o: ViaCEP (CEP â†’ rua). Mapa: OpenStreetMap + Leaflet; Nominatim leva o mapa atÃ© a rua. Nada exige chave.
+ */
+function lerCentro(valor: string | undefined): { lat: number; lng: number } {
+  const [lat, lng] = (valor ?? '').split(',').map((v) => Number(v.trim()));
+  if (Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) return { lat, lng };
+  return { lat: -29.918, lng: -51.183 }; // Canoas: troque pelo centro da sua cidade em VITE_MAPA_CENTRO
+}
+
+const texto = (v: string | undefined) => (v ?? '').trim();
+
+export const config = {
+  mapaCentro: lerCentro(import.meta.env.VITE_MAPA_CENTRO),
+  mapaZoom: Number(import.meta.env.VITE_MAPA_ZOOM) || 13,
+  /**
+   * Servidor das imagens do mapa. O padrÃ£o Ã© o servidor pÃºblico do OpenStreetMap, adequado para
+   * desenvolvimento e baixo volume. Em produÃ§Ã£o, use um provedor de mapas OSM (ou servidor prÃ³prio).
+   */
+  mapaTilesUrl: texto(import.meta.env.VITE_MAPA_TILES_URL) || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+  /** CrÃ©dito obrigatÃ³rio pela licenÃ§a dos dados do OpenStreetMap (ODbL). */
+  mapaAtribuicao: texto(import.meta.env.VITE_MAPA_ATRIBUICAO)
+    || '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>',
+  /** ServiÃ§o que converte coordenadas em endereÃ§o. Servidor pÃºblico: no mÃ¡ximo 1 consulta por segundo. */
+  nominatimUrl: (texto(import.meta.env.VITE_NOMINATIM_URL) || 'https://nominatim.openstreetmap.org').replace(/\/$/, ''),
+  /** Consulta de CEP (gratuita, sem chave). */
+  viaCepUrl: (texto(import.meta.env.VITE_VIACEP_URL) || 'https://viacep.com.br').replace(/\/$/, ''),
+  /** PÃ¡gina dos Correios para quem nÃ£o sabe o CEP. */
+  buscaCepCorreiosUrl: 'https://buscacepinter.correios.com.br/app/endereco/index.php',
+};
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\main.tsx =====
+
+import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import '@fontsource/atkinson-hyperlegible/400.css';
+import '@fontsource/atkinson-hyperlegible/700.css';
+import '@fontsource/barlow-semi-condensed/500.css';
+import '@fontsource/barlow-semi-condensed/600.css';
+import 'leaflet/dist/leaflet.css';
+import './styles.css';
+import './prototipo.css';
+import App from './App';
+
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>
+    <App />
+  </StrictMode>,
+);
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\prototipo.css =====
+
+/* ==========================================================
+   1. DESIGN SYSTEM & VARIÃVEIS CSS (:root)
+   ========================================================== */
+:root {
+    --cor-primaria: #2962FF;
+    --cor-primaria-escura: #1d4ed8;
+    --cor-primaria-hover: #1e40af;
+    --cor-verde: #4CAF50;
+    --cor-laranja: #FF9800;
+    --cor-sidebar: #eef1f6;
+    --cor-sidebar-borda: #dde2ea;
+    --cor-banner-servidor: #f8fafc;
+    --cor-secundaria: #f8fafc;
+    --cor-fundo: #f1f3f6;
+    --cor-superficie: #ffffff;
+    --cor-linha-card: #f8fafc;
+    --cor-linha-card-hover: #ffffff;
+    --cor-texto: #0F2537;
+    --cor-texto-secundario: #64748b;
+    --cor-borda: #cbd5e1;
+    --cor-borda-sutil: #e2e8f0;
+
+    /* Cores base dos Status */
+    --accent-recebida: #1d4ed8;
+    --accent-recebida-fim: #2962FF;
+    --accent-analise: #b45309;
+    --accent-analise-fim: #FF9800;
+    --accent-execucao: #c2410c;
+    --accent-execucao-fim: #ea580c;
+    --accent-concluida: #15803d;
+    --accent-concluida-fim: #4CAF50;
+
+    /* Sistema de Status Universal */
+    --status-recebida-bg: #eff6ff;
+    --status-recebida-text: #1d4ed8;
+    --status-recebida-border: #bfdbfe;
+
+    --status-analise-bg: #fef3c7;
+    --status-analise-text: #b45309;
+    --status-analise-border: #fde68a;
+
+    --status-execucao-bg: #ffedd5;
+    --status-execucao-text: #c2410c;
+    --status-execucao-border: #fed7aa;
+
+    --status-concluida-bg: #dcfce7;
+    --status-concluida-text: #15803d;
+    --status-concluida-border: #bbf7d0;
+
+    --status-nao-procedente-admin-bg: #fee2e2;
+    --status-nao-procedente-admin-text: #b91c1c;
+    --status-nao-procedente-admin-border: #fecaca;
+
+    --status-nao-procedente-cidadao-bg: #f1f5f9;
+    --status-nao-procedente-cidadao-text: #475569;
+    --status-nao-procedente-cidadao-border: #e2e8f0;
+
+    --raio-borda: 12px;
+    --raio-card-pequeno: 10px;
+    --raio-banner: 16px;
+    --transicao: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+    --sombra: 0 2px 8px rgba(15, 23, 42, 0.04);
+    --sombra-elevada: 0 12px 28px -8px rgba(15, 23, 42, 0.14), 0 4px 10px -2px rgba(15, 23, 42, 0.05);
+}
+
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+}
+
+body {
+    background-color: var(--cor-fundo);
+    color: var(--cor-texto);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    -webkit-font-smoothing: antialiased;
+}
+
+.no-margin {
+    margin-bottom: 0 !important;
+}
+
+.app-layout {
+    display: flex;
+    flex: 1;
+    position: relative;
+}
+
+aside.sidebar {
+    width: 244px;
+    background-color: var(--cor-sidebar);
+    border-right: 1px solid var(--cor-sidebar-borda);
+    display: flex;
+    flex-direction: column;
+    padding: 2rem 1rem;
+    gap: 0.45rem;
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    z-index: 50;
+    flex-shrink: 0;
+}
+
+.sidebar-item {
+    display: flex;
+    align-items: center;
+    gap: 0.8rem;
+    padding: 0.72rem 0.95rem;
+    border-radius: 9px;
+    color: #475569;
+    font-size: 0.9rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: var(--transicao);
+    border: 1px solid transparent;
+    background: transparent;
+    text-align: left;
+    text-decoration: none;
+    width: 100%;
+}
+
+.sidebar-item i {
+    font-size: 0.98rem;
+    width: 20px;
+    text-align: center;
+    color: #64748b;
+    transition: var(--transicao);
+}
+
+.sidebar-item:hover {
+    background: rgba(255, 255, 255, 0.75);
+    color: var(--cor-texto);
+    border-color: var(--cor-borda-sutil);
+}
+
+.sidebar-item:hover i {
+    color: var(--cor-primaria);
+}
+
+.sidebar-item.active {
+    background: var(--cor-superficie);
+    color: var(--cor-primaria-escura);
+    font-weight: 600;
+    border-color: var(--cor-borda-sutil);
+    box-shadow: var(--sombra);
+}
+
+.sidebar-item.active i {
+    color: var(--cor-primaria-escura);
+}
+
+.sidebar-divider {
+    height: 1px;
+    background: var(--cor-sidebar-borda);
+    margin: 0.6rem 0;
+}
+
+.sidebar-item.temp-server {
+    background: rgba(255, 255, 255, 0.45);
+    border: 1px dashed #cbd5e1;
+    color: #475569;
+    font-size: 0.84rem;
+}
+
+.sidebar-item.temp-server:hover {
+    background: var(--cor-superficie);
+    color: var(--cor-texto);
+}
+
+@media(max-width: 900px) {
+    .app-layout {
+        flex-direction: column;
+    }
+    aside.sidebar {
+        width: 100%;
+        height: auto;
+        position: sticky;
+        flex-direction: row;
+        flex-wrap: wrap;
+        justify-content: space-around;
+        padding: 0.7rem 0.9rem;
+        gap: 0.4rem;
+        border-right: none;
+        border-bottom: 1px solid var(--cor-sidebar-borda);
+    }
+    .sidebar-item {
+        justify-content: center;
+        padding: 0.55rem 0.7rem;
+        font-size: 0.8rem;
+        width: auto;
+    }
+    .sidebar-divider { display: none; }
+}
+
+.main-content {
+    flex: 1;
+    min-width: 0;
+    width: 100%;
+}
+
+.view-section {
+    display: none;
+    animation: fadeIn 0.25s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+.view-section.active {
+    display: block;
+}
+
+@keyframes fadeIn {
+    from { opacity: 0; transform: translateY(5px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+
+.inner-padded-view {
+    padding: 2rem 2.5rem;
+    max-width: 1320px;
+    margin: 0 auto;
+}
+
+@media(max-width: 768px) {
+    .inner-padded-view {
+        padding: 1.25rem 1rem;
+    }
+}
+
+.card {
+    background-color: var(--cor-superficie);
+    border-radius: var(--raio-borda);
+    padding: 1.6rem;
+    box-shadow: var(--sombra);
+    border: 1px solid var(--cor-borda-sutil);
+    margin-bottom: 1.35rem;
+}
+
+.card-compact {
+    padding: 1.5rem;
+}
+
+.section-card-title {
+    margin-bottom: 1.05rem;
+    font-size: 1.05rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+}
+
+.page-heading {
+    font-size: 1.75rem;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    margin-bottom: 0.2rem;
+}
+
+.page-date {
+    color: var(--cor-texto-secundario);
+    font-size: 0.88rem;
+}
+
+.btn {
+    background: linear-gradient(135deg, var(--cor-primaria-escura) 0%, var(--cor-primaria) 100%);
+    color: var(--cor-superficie);
+    border: 1px solid transparent;
+    padding: 0.68rem 1.25rem;
+    border-radius: 9px;
+    font-weight: 600;
+    font-size: 0.88rem;
+    cursor: pointer;
+    transition: var(--transicao);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.48rem;
+    text-decoration: none;
+}
+
+.btn:hover {
+    background: linear-gradient(135deg, var(--cor-primaria-hover) 0%, var(--cor-primaria-escura) 100%);
+    transform: translateY(-1px);
+    box-shadow: 0 8px 18px -6px rgba(41, 98, 255, 0.45);
+}
+
+.btn-outline {
+    background: var(--cor-superficie);
+    border: 1px solid var(--cor-borda-sutil);
+    color: var(--cor-texto);
+}
+
+.btn-outline:hover {
+    background: var(--cor-secundaria);
+    border-color: var(--cor-borda);
+    color: var(--cor-texto);
+    box-shadow: none;
+}
+
+.btn-full {
+    width: 100%;
+    padding: 0.78rem;
+}
+
+.btn-top-gap {
+    margin-top: 0.25rem;
+}
+
+.btn-xs {
+    font-size: 0.78rem;
+    padding: 0.45rem 0.85rem;
+}
+
+.form-group {
+    margin-bottom: 1.15rem;
+}
+
+.label-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 0.4rem;
+}
+
+.btn-link-inline {
+    background: none;
+    border: none;
+    color: var(--cor-primaria-escura);
+    font-size: 0.76rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.btn-link-underline {
+    background: none;
+    border: none;
+    color: var(--cor-primaria-escura);
+    font-weight: 600;
+    cursor: pointer;
+    text-decoration: underline;
+}
+
+label {
+    display: block;
+    font-weight: 500;
+    font-size: 0.82rem;
+    margin-bottom: 0.4rem;
+    color: #475569;
+}
+
+input, select, textarea {
+    width: 100%;
+    padding: 0.68rem 0.9rem;
+    border: 1px solid var(--cor-borda-sutil);
+    border-radius: 9px;
+    font-size: 0.9rem;
+    background-color: var(--cor-superficie);
+    color: var(--cor-texto);
+    transition: var(--transicao);
+}
+
+input:focus, select:focus, textarea:focus {
+    outline: none;
+    border-color: var(--cor-primaria);
+    box-shadow: 0 0 0 3px rgba(41, 98, 255, 0.14);
+}
+
+/* ==========================================================
+   TELAS DE LOGIN E CADASTRO + BOTÃƒO GOOGLE OFICIAL
+   ========================================================== */
+.auth-shell {
+    max-width: 480px;
+    margin: 1rem auto;
+}
+
+.auth-shell-lg {
+    max-width: 540px;
+}
+
+.auth-card {
+    background: var(--cor-superficie);
+    border: 1px solid var(--cor-borda-sutil);
+    border-radius: var(--raio-banner);
+    padding: 2rem 1.85rem;
+    box-shadow: var(--sombra-elevada);
+}
+
+.auth-header-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.74rem;
+    font-weight: 600;
+    color: var(--cor-primaria-escura);
+    background: var(--status-recebida-bg);
+    border: 1px solid var(--status-recebida-border);
+    padding: 0.28rem 0.68rem;
+    border-radius: 999px;
+    margin-bottom: 0.8rem;
+}
+
+.auth-title {
+    font-size: 1.55rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    margin-bottom: 0.3rem;
+}
+
+.auth-subtitle {
+    font-size: 0.85rem;
+    color: var(--cor-texto-secundario);
+    margin-bottom: 1.45rem;
+}
+
+.btn-spaced-bottom {
+    margin-bottom: 1.15rem;
+}
+
+.auth-footer-link {
+    margin-top: 1.45rem;
+    padding-top: 1.15rem;
+    border-top: 1px solid var(--cor-borda-sutil);
+    text-align: center;
+    font-size: 0.84rem;
+    color: var(--cor-texto-secundario);
+}
+
+.btn-social-google {
+    width: 100%;
+    padding: 0.88rem 1.25rem;
+    border-radius: 10px;
+    font-size: 0.95rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: var(--transicao);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.72rem;
+    background-color: #ffffff;
+    color: #3c4043;
+    border: 1px solid #dadce0;
+    box-shadow: 0 2px 6px rgba(60, 64, 67, 0.08);
+}
+
+.btn-social-google:hover {
+    background-color: #f8f9fa;
+    border-color: #d2e3fc;
+    box-shadow: 0 4px 12px rgba(60, 64, 67, 0.14);
+    transform: translateY(-1px);
+}
+
+.auth-divider {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin: 1.35rem 0;
+    color: var(--cor-texto-secundario);
+    font-size: 0.76rem;
+    font-weight: 500;
+}
+
+.auth-divider::before,
+.auth-divider::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background: var(--cor-borda-sutil);
+}
+
+.auth-grid-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.85rem;
+}
+
+@media(max-width: 540px) {
+    .auth-grid-2 {
+        grid-template-columns: 1fr;
+    }
+}
+
+/* Sistema de Status Universal Badges */
+.badge-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.38rem;
+    padding: 0.3rem 0.72rem;
+    border-radius: 7px;
+    font-size: 0.74rem;
+    font-weight: 600;
+    border: 1px solid transparent;
+    white-space: nowrap;
+}
+
+.badge-recebida { background-color: var(--status-recebida-bg); color: var(--status-recebida-text); border-color: var(--status-recebida-border); }
+.badge-analise { background-color: var(--status-analise-bg); color: var(--status-analise-text); border-color: var(--status-analise-border); }
+.badge-execucao { background-color: var(--status-execucao-bg); color: var(--status-execucao-text); border-color: var(--status-execucao-border); }
+.badge-concluida { background-color: var(--status-concluida-bg); color: var(--status-concluida-text); border-color: var(--status-concluida-border); }
+.badge-nao-procedente-admin { background-color: var(--status-nao-procedente-admin-bg); color: var(--status-nao-procedente-admin-text); border-color: var(--status-nao-procedente-admin-border); }
+.badge-nao-procedente-cidadao { background-color: var(--status-nao-procedente-cidadao-bg); color: var(--status-nao-procedente-cidadao-text); border-color: var(--status-nao-procedente-cidadao-border); }
+
+/* ==========================================================
+   SOLICITANTE: BANNER DE INFORMATIVOS, CABEÃ‡ALHO & BOTÃƒO CTA
+   ========================================================== */
+.informativo-banner {
+    position: relative;
+    border-radius: var(--raio-banner);
+    overflow: hidden;
+    min-height: 237px;
+    margin-bottom: 1.65rem;
+    border: 1px solid #d7e6f5;
+    box-shadow: var(--sombra);
+    background: linear-gradient(180deg, #e7f3fc 0%, #f3f9fd 68%, #eef7e6 100%);
+    display: flex;
+    align-items: flex-end;
+}
+
+.informativo-bg-art {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+}
+
+.informativo-content {
+    position: relative;
+    z-index: 2;
+    width: 100%;
+    padding: 1.45rem 1.65rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    gap: 1rem;
+    flex-wrap: wrap;
+}
+
+.informativo-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.38rem;
+    background: rgba(255, 255, 255, 0.85);
+    color: #1e3a8a;
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    padding: 0.22rem 0.6rem;
+    border-radius: 6px;
+    font-size: 0.7rem;
+    font-weight: 600;
+    margin-bottom: 0.45rem;
+    backdrop-filter: blur(4px);
+}
+
+.informativo-titulo {
+    font-size: 1rem;
+    font-weight: 600;
+    color: #0f172a;
+    letter-spacing: -0.01em;
+    margin-bottom: 0.2rem;
+}
+
+.informativo-texto {
+    font-size: 0.82rem;
+    color: #334155;
+    max-width: 680px;
+    line-height: 1.4;
+}
+
+.informativo-controles {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    background: rgba(255, 255, 255, 0.82);
+    padding: 0.28rem 0.45rem;
+    border-radius: 8px;
+    border: 1px solid rgba(203, 213, 225, 0.7);
+    backdrop-filter: blur(4px);
+}
+
+.informativo-btn-nav {
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    border: 1px solid #e2e8f0;
+    background: #ffffff;
+    color: #334155;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    font-size: 0.72rem;
+    transition: var(--transicao);
+}
+
+.informativo-btn-nav:hover {
+    border-color: var(--cor-primaria);
+    color: var(--cor-primaria-escura);
+}
+
+.informativo-indicadores {
+    display: flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0 0.2rem;
+}
+
+.informativo-ponto {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #cbd5e1;
+    border: none;
+    cursor: pointer;
+    padding: 0;
+    transition: var(--transicao);
+}
+
+.informativo-ponto.ativo {
+    width: 16px;
+    border-radius: 999px;
+    background: var(--cor-primaria-escura);
+}
+
+.cidadao-topbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1.25rem;
+    margin-bottom: 1.75rem;
+    flex-wrap: wrap;
+}
+
+.btn-nova-solicitacao-hero {
+    background: linear-gradient(125deg, #172554 0%, #1d4ed8 72%, #2962FF 100%);
+    color: #ffffff;
+    border: 1px solid rgba(147, 197, 253, 0.25);
+    padding: 0.9rem 1.65rem;
+    border-radius: 10px;
+    font-size: 0.95rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    cursor: pointer;
+    transition: var(--transicao);
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    box-shadow: 0 8px 20px -6px rgba(29, 78, 216, 0.42);
+}
+
+.btn-nova-solicitacao-hero:hover {
+    background: linear-gradient(125deg, #0f172a 0%, #1e40af 58%, #3b82f6 100%);
+    border-color: rgba(191, 219, 254, 0.45);
+    transform: translateY(-2px);
+    box-shadow: 0 14px 26px -6px rgba(29, 78, 216, 0.56);
+}
+
+.protocols-table-header {
+    display: grid;
+    grid-template-columns: 1.55fr 1.15fr 0.95fr 1.15fr;
+    padding: 0 1.25rem 0.65rem 1.25rem;
+    font-weight: 500;
+    font-size: 0.74rem;
+    color: var(--cor-texto-secundario);
+}
+
+.protocols-table-header.servidor-header {
+    grid-template-columns: 1.55fr 1.25fr 1.1fr 0.95fr 0.95fr;
+}
+
+@media(max-width: 860px) {
+    .protocols-table-header,
+    .protocols-table-header.servidor-header {
+        display: none;
+    }
+}
+
+.protocol-row-card {
+    background-color: var(--cor-linha-card);
+    border-radius: var(--raio-card-pequeno);
+    padding: 0.95rem 1.25rem;
+    display: grid;
+    grid-template-columns: 1.55fr 1.15fr 0.95fr 1.15fr;
+    align-items: center;
+    gap: 1rem;
+    margin-bottom: 0.65rem;
+    cursor: pointer;
+    transition: var(--transicao);
+    border: 1px solid var(--cor-borda-sutil);
+}
+
+.protocol-row-card.servidor-row {
+    grid-template-columns: 1.55fr 1.25fr 1.1fr 0.95fr 0.95fr;
+}
+
+.protocol-row-card:hover {
+    border-color: var(--cor-borda);
+    background-color: var(--cor-linha-card-hover);
+    transform: translateY(-1px);
+    box-shadow: var(--sombra-elevada);
+}
+
+@media(max-width: 860px) {
+    .protocol-row-card,
+    .protocol-row-card.servidor-row {
+        grid-template-columns: 1fr;
+        gap: 0.6rem;
+    }
+}
+
+.protocol-info-cell {
+    display: flex;
+    align-items: center;
+    gap: 0.85rem;
+}
+
+.protocol-meta-label {
+    font-size: 0.72rem;
+    color: var(--cor-texto-secundario);
+    font-weight: 500;
+}
+
+.protocol-id-value {
+    font-weight: 600;
+    color: var(--cor-texto);
+    font-size: 0.9rem;
+}
+
+.protocol-date-value {
+    font-weight: 500;
+    font-size: 0.85rem;
+}
+
+.protocol-date-download-cell {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+}
+
+.btn-download-inline {
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    border: 1px solid var(--cor-borda-sutil);
+    background-color: var(--cor-superficie);
+    color: var(--cor-primaria-escura);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    font-size: 0.84rem;
+    transition: var(--transicao);
+    flex-shrink: 0;
+}
+
+.btn-download-inline:hover {
+    background-color: var(--status-recebida-bg);
+    border-color: var(--status-recebida-border);
+    transform: translateY(-1px);
+}
+
+.service-icon-box {
+    width: 38px;
+    height: 38px;
+    border-radius: 9px;
+    background-color: var(--cor-superficie);
+    border: 1px solid var(--cor-borda-sutil);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--cor-primaria-escura);
+    font-size: 0.95rem;
+    flex-shrink: 0;
+}
+
+.subprefeitura-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    background-color: var(--cor-superficie);
+    color: var(--cor-texto);
+    border: 1px solid var(--cor-borda-sutil);
+    padding: 0.28rem 0.62rem;
+    border-radius: 7px;
+    font-size: 0.78rem;
+    font-weight: 500;
+}
+
+.subprefeitura-pill i {
+    color: var(--cor-primaria-escura);
+}
+
+/* ==========================================================
+   VISÃƒO DO SERVIDOR: BANNER NEUTRO E FILTROS EM GRADIENTE DE STATUS
+   ========================================================== */
+.servidor-hero-banner {
+    background: linear-gradient(145deg, #ffffff 0%, #f8fafc 65%, #f1f4f9 100%);
+    color: var(--cor-texto);
+    border-radius: var(--raio-banner);
+    padding: 1.7rem 1.9rem 1.9rem 1.9rem;
+    margin-bottom: 1.25rem;
+    box-shadow: var(--sombra);
+    border: 1px solid var(--cor-borda-sutil);
+}
+
+.servidor-topbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 1rem;
+    margin-bottom: 1.5rem;
+    flex-wrap: wrap;
+}
+
+.servidor-profile-pill {
+    display: flex;
+    align-items: center;
+    gap: 0.7rem;
+    background: var(--cor-secundaria);
+    padding: 0.38rem 0.85rem 0.38rem 0.42rem;
+    border-radius: 10px;
+    border: 1px solid var(--cor-borda-sutil);
+}
+
+.servidor-avatar {
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    background-color: var(--cor-primaria-escura);
+    color: var(--cor-superficie);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 600;
+    font-size: 0.8rem;
+}
+
+.servidor-nome {
+    font-weight: 600;
+    font-size: 0.84rem;
+    line-height: 1.15;
+}
+
+.servidor-matricula {
+    font-size: 0.72rem;
+    color: var(--cor-texto-secundario);
+}
+
+.servidor-semanais-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+    margin-bottom: 1rem;
+    flex-wrap: wrap;
+}
+
+.servidor-lista-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+    margin-bottom: 1.05rem;
+    flex-wrap: wrap;
+}
+
+.busca-servidor-input {
+    max-width: 340px;
+}
+
+.empty-filter-state {
+    text-align: center;
+    color: var(--cor-texto-secundario);
+    padding: 2rem;
+}
+
+.btn-remover-filtros-pill {
+    background-color: var(--cor-superficie);
+    color: var(--cor-texto-secundario);
+    border: 1px solid var(--cor-borda-sutil);
+    padding: 0.44rem 0.88rem;
+    border-radius: 8px;
+    font-size: 0.78rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: var(--transicao);
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.btn-remover-filtros-pill:hover {
+    border-color: var(--cor-borda);
+    color: var(--cor-texto);
+    background-color: var(--cor-secundaria);
+}
+
+.status-filter-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 0.95rem;
+}
+
+@media(max-width: 1024px) {
+    .status-filter-grid {
+        grid-template-columns: repeat(2, 1fr);
+    }
+}
+
+@media(max-width: 560px) {
+    .status-filter-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
+.status-filter-card {
+    border-radius: var(--raio-borda);
+    padding: 1.2rem 1.25rem;
+    color: #ffffff;
+    cursor: pointer;
+    transition: var(--transicao);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    min-height: 140px;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    box-shadow: 0 6px 16px -6px rgba(15, 23, 42, 0.16);
+}
+
+.status-filter-card:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 12px 24px -8px rgba(15, 23, 42, 0.24);
+}
+
+.status-filter-card.selected-filter {
+    border-color: #ffffff;
+    box-shadow: 0 0 0 2px rgba(30, 41, 59, 0.28), 0 12px 24px -8px rgba(15, 23, 42, 0.26);
+}
+
+.status-filter-card.recebida {
+    background: linear-gradient(135deg, var(--accent-recebida) 0%, var(--accent-recebida-fim) 100%);
+}
+
+.status-filter-card.analise {
+    background: linear-gradient(135deg, var(--accent-analise) 0%, var(--accent-analise-fim) 100%);
+}
+
+.status-filter-card.execucao {
+    background: linear-gradient(135deg, var(--accent-execucao) 0%, var(--accent-execucao-fim) 100%);
+}
+
+.status-filter-card.concluida {
+    background: linear-gradient(135deg, var(--accent-concluida) 0%, var(--accent-concluida-fim) 100%);
+}
+
+.status-card-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.status-dot-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.42rem;
+    font-size: 0.78rem;
+    font-weight: 500;
+    color: rgba(255, 255, 255, 0.9);
+}
+
+.status-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background-color: #ffffff;
+    opacity: 0.9;
+    display: inline-block;
+}
+
+.status-card-count {
+    font-size: 1.5rem;
+    font-weight: 600;
+    line-height: 1;
+    color: #ffffff;
+    letter-spacing: -0.02em;
+}
+
+.status-card-title {
+    font-size: 1.1rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    line-height: 1.25;
+    margin-top: 0.55rem;
+    color: #ffffff;
+}
+
+.status-card-footer {
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: rgba(255, 255, 255, 0.88);
+    margin-top: 0.75rem;
+}
+
+.highlights-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1rem;
+    margin-bottom: 1.25rem;
+}
+
+@media(max-width: 768px) {
+    .highlights-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
+.highlight-box {
+    background: linear-gradient(150deg, #ffffff 0%, #f8fafc 100%);
+    border-radius: var(--raio-borda);
+    padding: 1.1rem 1.35rem;
+    border: 1px solid var(--cor-borda-sutil);
+    box-shadow: var(--sombra);
+}
+
+.highlight-label {
+    font-size: 0.74rem;
+    color: var(--cor-texto-secundario);
+    font-weight: 500;
+    margin-bottom: 0.25rem;
+}
+
+.highlight-value {
+    font-size: 1.12rem;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    color: var(--cor-texto);
+}
+
+/* ==========================================================
+   LINHA DO TEMPO CONTRASTADA & FORMATO DE TICKET DO PROTOCOLO
+   ========================================================== */
+.timeline-wrapper {
+    background: #f1f5f9;
+    border: 1px solid #cbd5e1;
+    border-radius: 12px;
+    padding: 1.15rem 0.85rem;
+    margin-bottom: 1.2rem;
+}
+
+.timeline {
+    display: flex;
+    justify-content: space-between;
+    position: relative;
+    padding: 0 0.5rem;
+}
+
+.timeline::before {
+    content: '';
+    position: absolute;
+    top: 21px;
+    left: 11%;
+    right: 11%;
+    height: 3px;
+    background: #cbd5e1;
+    z-index: 1;
+    border-radius: 99px;
+}
+
+.timeline-step {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    flex: 1;
+    padding: 0 0.25rem;
+}
+
+.timeline-icon {
+    width: 42px;
+    height: 42px;
+    border-radius: 11px;
+    background: #ffffff;
+    border: 2px solid #cbd5e1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #64748b;
+    font-size: 0.96rem;
+    margin-bottom: 0.5rem;
+    transition: var(--transicao);
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06);
+}
+
+.timeline-step.completed .timeline-icon {
+    background: #1e293b;
+    border-color: #1e293b;
+    color: #ffffff;
+}
+
+.timeline-step.active-step.step-recebida .timeline-icon {
+    background: var(--accent-recebida);
+    border-color: #1e3a8a;
+    color: #ffffff;
+    box-shadow: 0 0 0 4px rgba(29, 78, 216, 0.22);
+}
+
+.timeline-step.active-step.step-analise .timeline-icon {
+    background: var(--accent-analise);
+    border-color: #78350f;
+    color: #ffffff;
+    box-shadow: 0 0 0 4px rgba(180, 83, 9, 0.22);
+}
+
+.timeline-step.active-step.step-execucao .timeline-icon {
+    background: var(--accent-execucao);
+    border-color: #7c2d12;
+    color: #ffffff;
+    box-shadow: 0 0 0 4px rgba(194, 65, 12, 0.22);
+}
+
+.timeline-step.active-step.step-concluida .timeline-icon {
+    background: var(--accent-concluida);
+    border-color: #14532d;
+    color: #ffffff;
+    box-shadow: 0 0 0 4px rgba(21, 128, 61, 0.22);
+}
+
+.timeline-label {
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: #64748b;
+    text-align: center;
+}
+
+.timeline-step.completed .timeline-label,
+.timeline-step.active-step .timeline-label {
+    color: #0f172a;
+    font-weight: 700;
+}
+
+.protocol-ticket {
+    position: relative;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-top: 5px solid var(--cor-primaria-escura);
+    border-radius: 12px;
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.05);
+    margin-bottom: 1.15rem;
+    overflow: hidden;
+}
+
+.ticket-main-section {
+    padding: 1.25rem 1.35rem;
+}
+
+.ticket-top-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+}
+
+.ticket-caption {
+    font-size: 0.74rem;
+    color: var(--cor-texto-secundario);
+    font-weight: 500;
+}
+
+.ticket-number-hero {
+    font-size: 1.32rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    color: #0f172a;
+    margin: 0.15rem 0 0.55rem 0;
+    font-variant-numeric: tabular-nums;
+}
+
+.ticket-perforation {
+    position: relative;
+    border-top: 1.5px dashed #cbd5e1;
+    margin: 0;
+}
+
+.ticket-perforation::before,
+.ticket-perforation::after {
+    content: '';
+    position: absolute;
+    top: -10px;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+}
+
+.ticket-perforation::before {
+    left: -11px;
+}
+
+.ticket-perforation::after {
+    right: -11px;
+}
+
+.ticket-stub-section {
+    background: #f8fafc;
+    padding: 1.1rem 1.35rem;
+}
+
+.ticket-stub-block {
+    margin-bottom: 0.95rem;
+}
+
+.ticket-stub-title {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: #334155;
+}
+
+.ticket-no-photos {
+    font-size: 0.8rem;
+    color: var(--cor-texto-secundario);
+    margin-top: 0.2rem;
+}
+
+.ticket-grid-info {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.85rem;
+    font-size: 0.84rem;
+    margin-top: 0.9rem;
+}
+
+.ticket-col-span-2 {
+    grid-column: span 2;
+}
+
+.ticket-field-label {
+    color: var(--cor-texto-secundario);
+    font-size: 0.75rem;
+}
+
+.ticket-field-value {
+    font-weight: 600;
+    color: #0f172a;
+}
+
+.ticket-field-obs {
+    font-weight: 500;
+    color: #1e293b;
+}
+
+@media(max-width: 560px) {
+    .ticket-grid-info {
+        grid-template-columns: 1fr;
+    }
+    .ticket-col-span-2 {
+        grid-column: span 1;
+    }
+}
+
+.discrete-map-box {
+    margin-top: 0.55rem;
+    border-radius: 9px;
+    border: 1px solid #cbd5e1;
+    overflow: hidden;
+    background: #eef2f6;
+}
+
+.discrete-map-canvas {
+    position: relative;
+    height: 112px;
+    width: 100%;
+    background: #eef1ec;
+    overflow: hidden;
+}
+
+.map-canvas-clickable {
+    height: 115px;
+    cursor: crosshair;
+}
+
+.discrete-map-footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 0.42rem 0.75rem;
+    background: #ffffff;
+    border-top: 1px solid #e2e8f0;
+    font-size: 0.73rem;
+    color: #475569;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.map-pin-icon {
+    color: var(--cor-primaria-escura);
+}
+
+.map-external-link {
+    color: var(--cor-primaria-escura);
+    font-weight: 600;
+    text-decoration: none;
+}
+
+.map-link-icon {
+    font-size: 0.65rem;
+}
+
+.map-hint-text {
+    color: var(--cor-texto-secundario);
+}
+
+.anexos-preview-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+    gap: 0.65rem;
+    margin-top: 0.5rem;
+}
+
+.anexo-thumb-card {
+    border-radius: 8px;
+    border: 1px solid #cbd5e1;
+    overflow: hidden;
+    background: #ffffff;
+    aspect-ratio: 4 / 3;
+    position: relative;
+}
+
+.anexo-thumb-card img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.modal-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background: rgba(15, 23, 42, 0.42);
+    backdrop-filter: blur(3px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 1000;
+    opacity: 0;
+    pointer-events: none;
+    transition: var(--transicao);
+    overflow-y: auto;
+    padding: 2rem 1rem;
+}
+
+.modal-overlay.open {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.modal-overlay-top {
+    z-index: 1100;
+}
+
+.modal-content {
+    background: var(--cor-superficie);
+    width: 100%;
+    max-width: 680px;
+    border-radius: var(--raio-borda);
+    padding: 1.85rem;
+    border: 1px solid var(--cor-borda-sutil);
+    box-shadow: var(--sombra-elevada);
+    transform: scale(0.98);
+    transition: var(--transicao);
+    margin: auto;
+}
+
+.modal-content-sm {
+    max-width: 460px;
+}
+
+.modal-overlay.open .modal-content {
+    transform: scale(1);
+}
+
+.modal-header-flex {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    margin-bottom: 1rem;
+    gap: 1rem;
+}
+
+.modal-kicker {
+    font-size: 0.74rem;
+    font-weight: 600;
+    color: var(--cor-texto-secundario);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+}
+
+.modal-title-lg {
+    font-size: 1.25rem;
+    font-weight: 700;
+    color: #0f172a;
+    margin-top: 0.15rem;
+}
+
+.modal-title-md {
+    font-size: 1.15rem;
+    font-weight: 600;
+}
+
+.modal-subtitle {
+    font-size: 0.8rem;
+    color: var(--cor-texto-secundario);
+}
+
+.modal-close-btn {
+    background: none;
+    border: none;
+    font-size: 1.2rem;
+    cursor: pointer;
+    color: var(--cor-texto-secundario);
+    padding: 0.2rem;
+}
+
+.servidor-acao-box {
+    border-top: 1px solid var(--cor-borda-sutil);
+    padding-top: 1.05rem;
+    margin-bottom: 0.85rem;
+    display: block;
+}
+
+.admin-pagina details > summary {
+    cursor: pointer;
+}
+
+.servidor-acao-title {
+    font-size: 0.9rem;
+    font-weight: 600;
+    margin-bottom: 0.65rem;
+}
+
+.servidor-acao-grid {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 0.7rem;
+}
+
+.motivo-nao-procedente-box {
+    margin-top: 0.85rem;
+    display: none;
+}
+
+.motivo-label {
+    color: var(--status-nao-procedente-admin-text);
+}
+
+.modal-footer-actions {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+}
+
+.modal-footer-end {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.75rem;
+}
+
+.confirm-title {
+    font-size: 1.05rem;
+    font-weight: 600;
+    margin-bottom: 0.45rem;
+}
+
+.confirm-text {
+    font-size: 0.86rem;
+    color: var(--cor-texto-secundario);
+    line-height: 1.5;
+    margin-bottom: 1.3rem;
+}
+
+.form-subcard {
+    padding: 1.1rem;
+    margin-bottom: 0.85rem;
+    background: var(--cor-secundaria);
+}
+
+.form-subcard-lg {
+    padding: 1.1rem;
+    margin-bottom: 1.25rem;
+    background: var(--cor-secundaria);
+}
+
+.subcard-title {
+    font-size: 0.88rem;
+    font-weight: 600;
+    margin-bottom: 0.85rem;
+}
+
+.subcard-title-sm {
+    font-size: 0.88rem;
+    font-weight: 600;
+    margin-bottom: 0.35rem;
+}
+
+.subcard-hint {
+    font-size: 0.74rem;
+    color: var(--cor-texto-secundario);
+    margin-bottom: 0.45rem;
+}
+
+.subcard-hint-lg {
+    font-size: 0.74rem;
+    color: var(--cor-texto-secundario);
+    margin-bottom: 0.85rem;
+}
+
+.char-counter {
+    text-align: right;
+    font-size: 0.7rem;
+    color: var(--cor-texto-secundario);
+    margin-top: 0.25rem;
+}
+
+.form-grid-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.85rem;
+}
+
+.form-grid-cep-rua {
+    display: grid;
+    grid-template-columns: 1fr 2fr;
+    gap: 0.85rem;
+    margin-bottom: 0.85rem;
+}
+
+.form-grid-3 {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 0.7rem;
+    margin-bottom: 0.85rem;
+}
+
+.label-sm-gap {
+    margin-bottom: 0.45rem;
+    font-size: 0.78rem;
+}
+
+.geo-actions {
+    display: flex;
+    gap: 0.6rem;
+    flex-wrap: wrap;
+}
+
+.map-preview-hidden {
+    display: none;
+    margin-top: 0.65rem;
+}
+
+.file-input-hidden {
+    display: none;
+}
+
+.upload-dropzone {
+    border: 1px dashed var(--cor-borda);
+    border-radius: 9px;
+    padding: 1.1rem;
+    text-align: center;
+    background: var(--cor-superficie);
+    cursor: pointer;
+}
+
+.upload-icon {
+    font-size: 1.25rem;
+    color: var(--cor-primaria-escura);
+    margin-bottom: 0.4rem;
+}
+
+.upload-label {
+    font-size: 0.82rem;
+    font-weight: 500;
+    color: var(--cor-texto);
+}
+
+#toast-container {
+    position: fixed;
+    bottom: 1.5rem;
+    right: 1.5rem;
+    z-index: 2000;
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+}
+
+.toast {
+    background: var(--cor-texto);
+    color: var(--cor-superficie);
+    padding: 0.82rem 1.2rem;
+    border-radius: 9px;
+    box-shadow: var(--sombra-elevada);
+    font-size: 0.84rem;
+    font-weight: 500;
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    animation: slideInRight 0.25s ease forwards, fadeOut 0.25s ease 3.7s forwards;
+}
+
+@keyframes slideInRight {
+    from { transform: translateX(100%); opacity: 0; }
+    to { transform: translateX(0); opacity: 1; }
+}
+
+@keyframes fadeOut {
+    to { opacity: 0; transform: translateY(8px); }
+}
+
+footer.app-footer {
+    text-align: center;
+    padding: 1rem;
+    font-size: 0.74rem;
+    color: var(--cor-texto-secundario);
+    border-top: 1px solid var(--cor-borda-sutil);
+    background-color: var(--cor-secundaria);
+    margin-top: auto;
+}
+/* IntegraÃ§Ã£o React: ajustes apenas para componentes reais adicionais. */
+#root{min-height:100vh;display:flex;flex-direction:column}.app-layout{flex:1}.main-content{min-width:0}.status-filter-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.status-filter-card{border:0;text-align:left;font:inherit}.auth-card .campo{margin-bottom:1rem}.protocol-row-card{text-decoration:none;color:inherit}.protocol-row-card .badge-status{justify-self:start}.btn-nova-solicitacao-hero{text-decoration:none}.admin-tabela{overflow-x:auto}.leaflet-container *{font-family:inherit}.card .cabecalho-pagina{margin-bottom:.5rem}.auth-card .campo label{font-weight:600}.auth-card .btn{width:100%}.auth-card .campo input{width:100%}.app-layout .sidebar{height:auto;min-height:100%}.informativo-banner{margin-bottom:1.5rem}.status-filter-card.selected-filter{outline:3px solid #0f2537}.auth-card .auth-footer-link a{color:var(--cor-primaria-escura)}
+@media(max-width:860px){.status-filter-grid{grid-template-columns:1fr}.app-layout .sidebar{min-height:0}}
+
+/* ==========================================
+   CORREÃ‡ÃƒO DOS MODAIS
+   ========================================== */
+
+.modal-overlay.open {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: calc(100dvh - 50px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    overflow: hidden;
+    box-sizing: border-box;
+    z-index: 1000;
+}
+
+.modal-overlay.open .modal-content {
+    width: 100%;
+    max-width: 1000px;
+    max-height: 100%;
+    min-height: 0;
+    height: auto;
+    margin: 0;
+    padding: 2rem;
+    overflow-y: auto;
+    overflow-x: hidden;
+    flex-shrink: 0;
+    transform: none;
+    box-sizing: border-box;
+    border-radius: 14px;
+}
+
+.modal-overlay.open .modal-content-sm {
+    max-width: 460px;
+}
+
+/* Remover sublinhado do menu lateral */
+
+aside.sidebar a.sidebar-item,
+aside.sidebar a.sidebar-item:hover,
+aside.sidebar a.sidebar-item:active,
+aside.sidebar a.sidebar-item:focus {
+    text-decoration: none !important;
+}
+
+/* Responsividade */
+
+@media (max-width: 768px) {
+    .modal-overlay.open {
+        padding: 12px;
+    }
+
+    .modal-overlay.open .modal-content {
+        padding: 1.25rem;
+    }
+}
+
+/* ==========================================
+   MODAL EXCLUSIVO DE RECLAMAÃ‡Ã•ES
+   ========================================== */
+
+.reclamacao-overlay {
+    position: fixed;
+    inset: 0 0 50px 0;
+    z-index: 2000;
+
+    display: grid;
+    place-items: center;
+
+    padding: 24px;
+    box-sizing: border-box;
+    overflow: hidden;
+
+    background: rgba(15, 23, 42, 0.42);
+    backdrop-filter: blur(3px);
+}
+
+.reclamacao-modal {
+    position: relative;
+
+    width: 100%;
+    max-width: 1000px;
+    min-width: 0;
+    min-height: 0;
+
+    max-height: min(90dvh, calc(100dvh - 98px));
+
+    margin: 0;
+    padding: 2rem;
+
+    overflow-y: auto;
+    overflow-x: hidden;
+
+    box-sizing: border-box;
+
+    background: var(--cor-superficie, #ffffff);
+    border: 1px solid var(--cor-borda-sutil);
+    border-radius: 14px;
+    box-shadow: var(--sombra-elevada);
+
+    transform: none;
+    animation: none;
+}
+
+/* Controle das fotografias */
+
+.reclamacao-modal .fotos-lista {
+    display: grid;
+    grid-template-columns:
+        repeat(auto-fill, minmax(140px, 1fr));
+    gap: 12px;
+}
+
+.reclamacao-modal .foto-item {
+    min-width: 0;
+    overflow: hidden;
+}
+
+.reclamacao-modal .foto-miniatura {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    height: 160px;
+    max-height: 160px;
+    object-fit: contain;
+    aspect-ratio: auto;
+}
+
+/* Menu lateral sem sublinhado */
+
+aside.sidebar a.sidebar-item,
+aside.sidebar a.sidebar-item:hover,
+aside.sidebar a.sidebar-item:active,
+aside.sidebar a.sidebar-item:focus {
+    text-decoration: none !important;
+}
+
+/* Responsividade para dispositivos mÃ³veis */
+
+@media (max-width: 768px) {
+    .reclamacao-overlay {
+        padding: 12px;
+    }
+
+    .reclamacao-modal {
+        max-height: calc(100dvh - 74px);
+        padding: 1.25rem;
+    }
+
+    .reclamacao-modal .fotos-lista {
+        grid-template-columns:
+            repeat(2, minmax(0, 1fr));
+    }
+}
+
+/* ==========================================
+   CORREÃ‡ÃƒO DO PAINEL ADMINISTRATIVO
+   ========================================== */
+
+.admin-movimentacao-status {
+    display: block;
+    width: 100%;
+    border-top: 1px solid var(--cor-borda-sutil);
+    padding-top: 20px;
+    margin-top: 20px;
+    margin-bottom: 10px;
+}
+
+.admin-movimentacao-grid {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 16px;
+    margin-top: 12px;
+}
+
+.admin-movimentacao-grid select {
+    display: block;
+    flex: 1;
+    min-width: 180px;
+    padding: 12px;
+    border: 1px solid #d1d5db;
+    border-radius: 8px;
+    background: #ffffff;
+    font-size: 14px;
+}
+
+.admin-movimentacao-grid button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 12px 20px;
+    cursor: pointer;
+}
+
+.admin-movimentacao-grid button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+/* Abertura e fechamento dos protocolos */
+
+.admin-pagina details > summary {
+    cursor: pointer;
+    list-style: none;
+}
+
+.admin-pagina details:not([open]) > :not(summary) {
+    display: none !important;
+}
+
+.admin-pagina details[open] > .card {
+    display: block;
+}
+
+.admin-pagina details > summary:hover {
+    background-color: #eef2f7;
+}
+
+.admin-pagina details > summary::after {
+    content: "\25BC";
+    font-size: 12px;
+    color: #64748b;
+    margin-left: 8px;
+}
+
+.admin-pagina details[open] > summary::after {
+    content: "\25B2";
+}
+
+@media (max-width: 768px) {
+    .admin-movimentacao-grid {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .admin-movimentacao-grid select {
+        min-width: 0;
+        width: 100%;
+    }
+}
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\styles.css =====
+
+/*
+ * Prefeitura Conecta â€” identidade inspirada na sinalizaÃ§Ã£o urbana brasileira.
+ * Barra superior = placa de rua (azul com filete branco). TÃ­tulos em fonte condensada de sinalizaÃ§Ã£o,
+ * texto em Atkinson Hyperlegible (desenhada para leitura fÃ¡cil, inclusive com baixa visÃ£o).
+ * O elemento de destaque Ã© o protocolo em forma de canhoto picotado; o resto Ã© deliberadamente discreto.
+ */
+:root {
+  --placa: #1c4e9a;
+  --placa-escura: #143a75;
+  --tinta: #18233a;
+  --tinta-suave: #4a5670;
+  --fundo: #eef1f5;
+  --papel: #ffffff;
+  --linha: #cfd6e0;
+  --foco: #f2b33d;
+  --erro: #b3261e;
+  --erro-fundo: #fbeceb;
+  --ok: #1e6a3c;
+  --ok-fundo: #e1f2e7;
+
+  --fonte-texto: 'Atkinson Hyperlegible', system-ui, sans-serif;
+  --fonte-placa: 'Barlow Semi Condensed', 'Arial Narrow', system-ui, sans-serif;
+
+  --raio: 6px;
+  --largura: 60rem;
+  color-scheme: light;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  font-family: var(--fonte-texto);
+  font-size: 1.0625rem;
+  line-height: 1.55;
+  color: var(--tinta);
+  background: var(--fundo);
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+#root { display: contents; }
+
+h1, h2 { font-family: var(--fonte-placa); font-weight: 600; line-height: 1.15; margin: 0 0 .5rem; }
+h1 { font-size: clamp(1.75rem, 1.4rem + 1.4vw, 2.25rem); }
+h2 { font-size: 1.375rem; }
+p { margin: 0 0 1rem; }
+a { color: var(--placa); text-underline-offset: .15em; }
+a:hover { color: var(--placa-escura); }
+
+:focus-visible { outline: 3px solid var(--foco); outline-offset: 2px; }
+
+.pular { position: absolute; left: -999px; top: 0; background: var(--papel); padding: .5rem 1rem; z-index: 10; }
+.pular:focus { left: 1rem; top: .5rem; }
+
+/* ---------- Placa (cabeÃ§alho) ---------- */
+.placa { background: var(--placa); color: #fff; padding: .6rem 1rem; }
+.placa-interna {
+  max-width: var(--largura); margin: 0 auto;
+  display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
+  border: 2px solid rgba(255, 255, 255, .9); border-radius: 4px; padding: .45rem .9rem;
+}
+.placa-marca { display: flex; align-items: baseline; gap: .7rem; color: #fff; text-decoration: none; }
+.placa-marca:hover { color: #fff; }
+.placa-numero {
+  font-family: var(--fonte-placa); font-weight: 600; font-size: 1.05rem;
+  background: #fff; color: var(--placa); padding: 0 .4rem; border-radius: 3px; line-height: 1.5;
+}
+.placa-nome { font-family: var(--fonte-placa); font-weight: 600; font-size: 1.5rem; letter-spacing: .01em; }
+.placa-usuario { display: flex; align-items: center; gap: .75rem; font-size: .95rem; }
+.botao-placa {
+  font: inherit; color: #fff; background: transparent; border: 1px solid rgba(255, 255, 255, .7);
+  border-radius: var(--raio); padding: .2rem .8rem; cursor: pointer;
+}
+.botao-placa:hover { background: var(--placa-escura); }
+
+/* ---------- Abas ---------- */
+.abas { background: var(--papel); border-bottom: 1px solid var(--linha); }
+.abas-interna { max-width: var(--largura); margin: 0 auto; display: flex; gap: .25rem; padding: 0 1rem; overflow-x: auto; }
+.aba {
+  display: block; padding: .85rem 1rem .7rem; color: var(--tinta-suave); text-decoration: none; font-weight: 700;
+  border-bottom: 4px solid transparent; white-space: nowrap;
+}
+.aba:hover { color: var(--tinta); }
+.aba.active { color: var(--placa); border-bottom-color: var(--placa); }
+
+/* ---------- Estrutura ---------- */
+.conteudo { flex: 1; width: 100%; max-width: var(--largura); margin: 0 auto; padding: 2rem 1rem 3rem; }
+.pagina { max-width: 46rem; }
+.cartao-estreito {
+  max-width: 28rem; margin: 1rem auto; background: var(--papel); border: 1px solid var(--linha);
+  border-radius: var(--raio); padding: 2rem 1.75rem;
+}
+.introducao { color: var(--tinta-suave); max-width: 38rem; }
+.cabecalho-pagina { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; flex-wrap: wrap; margin-bottom: .75rem; }
+.rodape { text-align: center; color: var(--tinta-suave); font-size: .875rem; padding: 1.5rem 1rem; border-top: 1px solid var(--linha); }
+.rodape p { margin: 0; }
+.troca { margin: 1.25rem 0 0; color: var(--tinta-suave); }
+.voltar { margin-bottom: 1.25rem; }
+.acoes { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 1.5rem; }
+.nota { color: var(--tinta-suave); font-size: .95rem; margin-top: 1rem; }
+
+/* ---------- FormulÃ¡rios ---------- */
+.formulario { background: var(--papel); border: 1px solid var(--linha); border-radius: var(--raio); padding: 1.5rem; }
+.grade-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 1rem; }
+.campo { margin-bottom: 1.15rem; }
+.campo label { display: block; font-weight: 700; margin-bottom: .3rem; }
+.campo-opcional { font-weight: 400; color: var(--tinta-suave); }
+.campo input, .campo select, .campo textarea, .busca input {
+  width: 100%; font: inherit; color: var(--tinta); background: var(--papel);
+  border: 1.5px solid #9aa6b8; border-radius: var(--raio); padding: .6rem .75rem;
+}
+.campo textarea { resize: vertical; min-height: 8rem; }
+.campo select:disabled { background: var(--fundo); color: var(--tinta-suave); }
+.campo input:focus, .campo select:focus, .campo textarea:focus, .busca input:focus { border-color: var(--placa); }
+.campo-com-erro input, .campo-com-erro select, .campo-com-erro textarea { border-color: var(--erro); }
+.campo-ajuda { font-size: .9rem; color: var(--tinta-suave); margin: .3rem 0 0; }
+.campo-erro { font-size: .95rem; color: var(--erro); font-weight: 700; margin: .3rem 0 0; }
+
+.botao, .botao-secundario {
+  display: inline-flex; align-items: center; justify-content: center; font: inherit; font-weight: 700;
+  border-radius: var(--raio); padding: .65rem 1.25rem; cursor: pointer; text-decoration: none; min-height: 2.75rem;
+}
+.botao { background: var(--placa); color: #fff; border: 2px solid var(--placa); }
+.botao:hover { background: var(--placa-escura); border-color: var(--placa-escura); color: #fff; }
+.botao-secundario { background: var(--papel); color: var(--placa); border: 2px solid var(--placa); }
+.botao-secundario:hover { background: #e3ecfa; }
+.botao:disabled, .botao-secundario:disabled { opacity: .6; cursor: progress; }
+.cartao-estreito .botao { width: 100%; }
+.link-botao { font: inherit; background: none; border: 0; padding: 0; color: var(--placa); text-decoration: underline; cursor: pointer; }
+
+/* ---------- Avisos ---------- */
+.aviso { border-left: 5px solid var(--placa); background: #e3ecfa; padding: .75rem 1rem; border-radius: 0 var(--raio) var(--raio) 0; margin-bottom: 1.25rem; }
+.aviso-erro { border-color: var(--erro); background: var(--erro-fundo); }
+.aviso-sucesso { border-color: var(--ok); background: var(--ok-fundo); }
+
+.carregando { display: flex; align-items: center; gap: .6rem; color: var(--tinta-suave); padding: 1rem 0; }
+.carregando-ponto { width: .75rem; height: .75rem; border-radius: 50%; background: var(--placa); animation: pulsar 1s ease-in-out infinite alternate; }
+@keyframes pulsar { from { opacity: .25; } to { opacity: 1; } }
+
+/* ---------- Status ---------- */
+.selo {
+  display: inline-block; font-size: .875rem; font-weight: 700; padding: .15rem .6rem; border-radius: 999px;
+  border: 1.5px solid currentColor; white-space: nowrap;
+}
+.selo-em_analise { color: #7a5200; background: #fdf1d6; }
+.selo-em_aberto { color: var(--placa-escura); background: #e3ecfa; }
+.selo-concluido { color: var(--ok); background: var(--ok-fundo); }
+
+/* ---------- Canhoto do protocolo (elemento de destaque) ---------- */
+.recibo {
+  --furo: 22px;
+  background: var(--papel); border: 1px solid var(--linha); border-radius: var(--raio);
+  box-shadow: 0 1px 0 var(--linha), 0 10px 24px -18px rgba(24, 35, 58, .45);
+  max-width: 40rem;
+}
+.recibo-topo { padding: 1.5rem 1.5rem 1.25rem; border-top: 6px solid var(--placa); border-radius: var(--raio) var(--raio) 0 0; }
+.recibo-legenda { margin: 0; color: var(--tinta-suave); font-size: .95rem; }
+.recibo-codigo {
+  font-family: var(--fonte-placa); font-weight: 600; font-size: clamp(1.6rem, 1.1rem + 2.4vw, 2.5rem);
+  letter-spacing: .03em; margin: 0 0 .6rem; overflow-wrap: anywhere; font-variant-numeric: tabular-nums;
+}
+.recibo-picote {
+  position: relative; height: 0; border-top: 2px dashed var(--linha); margin: 0 calc(var(--furo) / 2 + 4px);
+}
+.recibo-picote::before, .recibo-picote::after {
+  content: ''; position: absolute; top: calc(var(--furo) / -2 - 1px); width: var(--furo); height: var(--furo);
+  border-radius: 50%; background: var(--fundo); border: 1px solid var(--linha);
+}
+.recibo-picote::before { left: calc(var(--furo) * -1 - 4px); clip-path: inset(0 0 0 50%); }
+.recibo-picote::after { right: calc(var(--furo) * -1 - 4px); clip-path: inset(0 50% 0 0); }
+.recibo-dados { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem 1.5rem; margin: 0; padding: 1.25rem 1.5rem 1.5rem; }
+.recibo-dados dt { font-size: .875rem; color: var(--tinta-suave); }
+.recibo-dados dd { margin: .1rem 0 0; font-weight: 700; }
+.recibo-largo { grid-column: 1 / -1; }
+.recibo-descricao { font-weight: 400 !important; white-space: pre-wrap; overflow-wrap: anywhere; }
+.recibo-rodape { grid-column: 1 / -1; display: flex; gap: .5rem; align-items: baseline; border-top: 1px solid var(--fundo); padding-top: .75rem; }
+.recibo-rodape dt, .recibo-rodape dd { font-size: .85rem; font-weight: 400; color: var(--tinta-suave); margin: 0; }
+
+/* ---------- Meus protocolos ---------- */
+.busca { margin-bottom: 1.5rem; }
+.busca label { display: block; font-weight: 700; margin-bottom: .3rem; }
+.busca-linha { display: flex; gap: .5rem; }
+.busca-linha input { flex: 1; min-width: 0; text-transform: uppercase; }
+.busca-linha input::placeholder { text-transform: none; }
+
+.filtros { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: 1rem; }
+.filtros button {
+  font: inherit; font-size: .95rem; padding: .3rem .85rem; border-radius: 999px; cursor: pointer;
+  background: var(--papel); color: var(--tinta); border: 1.5px solid var(--linha);
+}
+.filtros button[aria-pressed='true'] { background: var(--tinta); color: #fff; border-color: var(--tinta); }
+
+.lista-protocolos { list-style: none; margin: 0; padding: 0; background: var(--papel); border: 1px solid var(--linha); border-radius: var(--raio); }
+.lista-protocolos li + li { border-top: 1px solid var(--linha); }
+.linha-protocolo {
+  display: grid; grid-template-columns: 13.5rem 1fr auto auto; align-items: center; gap: .5rem 1.25rem;
+  padding: 1rem 1.25rem; color: var(--tinta); text-decoration: none;
+}
+.linha-protocolo:hover { background: #f6f8fb; color: var(--tinta); }
+.linha-codigo { font-family: var(--fonte-placa); font-weight: 600; font-size: 1.1rem; letter-spacing: .02em; color: var(--placa); font-variant-numeric: tabular-nums; }
+.linha-tipo { display: flex; flex-direction: column; }
+.linha-tipo span { color: var(--tinta-suave); font-size: .95rem; }
+.linha-data { color: var(--tinta-suave); font-size: .95rem; font-variant-numeric: tabular-nums; }
+.vazio { background: var(--papel); border: 1.5px dashed var(--linha); border-radius: var(--raio); padding: 2rem; text-align: center; }
+.sem-resultado { color: var(--tinta-suave); }
+
+/* ---------- Detalhe ---------- */
+.detalhe-grade { display: grid; grid-template-columns: minmax(0, 1fr) 15rem; gap: 2rem; align-items: start; }
+.pagina:has(.detalhe-grade) { max-width: none; }
+.trilha { list-style: none; margin: .75rem 0 0; padding: 0; }
+.trilha-etapa { position: relative; display: flex; gap: .75rem; padding-bottom: 1.25rem; }
+.trilha-etapa:not(:last-child)::before {
+  content: ''; position: absolute; left: .875rem; top: 1.9rem; bottom: .2rem; width: 2px; background: var(--linha);
+}
+.trilha-feito:not(:last-child)::before { background: var(--placa); }
+.trilha-marca {
+  flex: none; width: 1.75rem; height: 1.75rem; border-radius: 50%; display: grid; place-items: center;
+  font-family: var(--fonte-placa); font-weight: 600; border: 2px solid var(--linha); background: var(--papel); color: var(--tinta-suave);
+}
+.trilha-feito .trilha-marca { background: var(--placa); border-color: var(--placa); color: #fff; }
+.trilha-atual .trilha-marca { border-color: var(--placa); color: var(--placa); box-shadow: 0 0 0 4px #d5e2f6; }
+.trilha-texto { display: flex; flex-direction: column; padding-top: .1rem; }
+.trilha-texto span { font-size: .95rem; color: var(--tinta-suave); }
+.trilha-pendente strong { color: var(--tinta-suave); font-weight: 400; }
+
+/* ---------- EndereÃ§o por CEP ---------- */
+.endereco { border: 1.5px solid var(--linha); border-radius: var(--raio); padding: 1rem 1.1rem .2rem; margin: 0 0 1.25rem; }
+.endereco legend { font-weight: 700; padding: 0 .35rem; margin-left: -.35rem; }
+.endereco-cep { display: flex; align-items: flex-start; gap: 1rem; flex-wrap: wrap; }
+.endereco-cep .campo { width: 11rem; }
+.endereco-sem-cep { margin-top: 2.2rem; font-size: .95rem; }
+.endereco-aviso { margin: -.4rem 0 1rem; font-size: .95rem; color: var(--tinta-suave); }
+.endereco-aviso-erro { color: var(--erro); font-weight: 700; }
+.endereco-linha { display: grid; grid-template-columns: 1fr 1fr; gap: 0 1rem; }
+.endereco-linha-rua { grid-template-columns: 1fr 10rem; }
+.endereco-linha-cidade { grid-template-columns: 1fr 6rem; }
+.endereco-numero .campo { margin-bottom: .3rem; }
+.caixa { display: flex; align-items: center; gap: .4rem; font-size: .95rem; margin-bottom: 1.15rem; cursor: pointer; }
+.caixa input { width: 1.1rem; height: 1.1rem; accent-color: var(--placa); }
+.campo input:disabled { background: var(--fundo); color: var(--tinta-suave); }
+
+/* ---------- Anexar fotografias ---------- */
+.fotos { border: 1.5px solid var(--linha); border-radius: var(--raio); padding: 1rem 1.1rem 1.1rem; margin: 1.25rem 0 0; }
+.fotos legend { font-weight: 700; padding: 0 .35rem; margin-left: -.35rem; }
+.fotos > .campo-ajuda { margin: 0 0 .85rem; }
+.fotos-acoes { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem 1rem; margin-bottom: .85rem; }
+/* O input real fica invisÃ­vel, mas continua focÃ¡vel pelo teclado; o label faz o papel de botÃ£o. */
+.fotos-input { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
+.fotos-input:focus-visible + .fotos-botao { outline: 3px solid var(--foco); outline-offset: 2px; }
+.fotos-botao { cursor: pointer; }
+.fotos-botao-desativado { opacity: .55; cursor: not-allowed; }
+.fotos-contador { color: var(--tinta-suave); font-size: .95rem; }
+.fotos-erros { margin: .35rem 0 0; padding-left: 1.2rem; }
+.fotos-lista, .galeria { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); gap: .85rem; }
+.foto-item { border: 1px solid var(--linha); border-radius: var(--raio); background: var(--papel); overflow: hidden; display: flex; flex-direction: column; }
+.foto-miniatura { display: block; width: 100%; aspect-ratio: 1 / 1; object-fit: cover; background: var(--fundo); }
+.foto-sem-previa { display: grid; place-items: center; font-size: .85rem; color: var(--tinta-suave); text-align: center; padding: .5rem; }
+.foto-info { display: flex; flex-direction: column; padding: .45rem .6rem 0; min-width: 0; }
+.foto-nome { font-size: .9rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+.foto-tamanho { font-size: .85rem; color: var(--tinta-suave); }
+.foto-remover { align-self: flex-start; margin: .2rem .6rem .55rem; font-size: .9rem; color: var(--erro); }
+.foto-remover:disabled { opacity: .5; cursor: not-allowed; }
+.galeria li { min-width: 0; }
+.galeria .foto-nome { font-weight: 400; color: var(--tinta-suave); margin-top: .3rem; }
+.galeria-item { display: block; width: 100%; padding: 0; border: 1px solid var(--linha); border-radius: var(--raio); overflow: hidden; background: var(--fundo); cursor: zoom-in; }
+.galeria-item:disabled { cursor: default; }
+.galeria-estatica { border: 1px solid var(--linha); border-radius: var(--raio); }
+.galeria-carregando { display: grid; place-items: center; aspect-ratio: 1 / 1; font-size: .85rem; color: var(--tinta-suave); }
+.foto-dialogo { border: 0; border-radius: var(--raio); padding: 0; max-width: min(92vw, 60rem); background: var(--papel); }
+.foto-dialogo::backdrop { background: rgba(24, 35, 58, .7); }
+.foto-dialogo figure { margin: 0; }
+.foto-dialogo img { display: block; max-width: 100%; max-height: 78vh; margin: 0 auto; }
+.foto-dialogo figcaption { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: .75rem 1rem; }
+.detalhe-fotos, .fotos-enviadas { margin-top: 1.5rem; max-width: 40rem; }
+.fotos-falha { margin-top: 1.5rem; max-width: 40rem; }
+
+/* ---------- LocalizaÃ§Ã£o (OpenStreetMap + Leaflet) ---------- */
+.localizacao { border: 1.5px solid var(--linha); border-radius: var(--raio); padding: 1rem 1.1rem 1.1rem; margin: 1.25rem 0 0; }
+.localizacao legend { font-weight: 700; padding: 0 .35rem; margin-left: -.35rem; }
+.localizacao > .campo-ajuda { margin: 0 0 .85rem; }
+.localizacao-opcoes { display: flex; flex-wrap: wrap; gap: .6rem; margin-bottom: .75rem; }
+.localizacao-opcoes .botao-secundario:disabled { opacity: .55; cursor: default; }
+.localizacao-instrucao { font-weight: 700; margin: .25rem 0 .5rem; }
+.mapa {
+  height: 20rem; border-radius: var(--raio); overflow: hidden; border: 1.5px solid var(--linha);
+  background: #dde3ea; /* fundo enquanto os blocos do mapa carregam */
+}
+.mapa-leitura { height: 16rem; }
+.localizacao-resumo { margin-top: .85rem; padding: .7rem .9rem; background: #f3f6fa; border-radius: var(--raio); }
+.localizacao-resumo p { margin: 0; }
+.localizacao-resumo p + p { margin-top: .35rem; }
+.localizacao-alerta { color: #7a5200; font-weight: 700; }
+.localizacao-acoes { display: flex; flex-wrap: wrap; gap: .4rem 1.25rem; }
+.sugestao-endereco { margin: .75rem 0 0; font-size: .95rem; }
+.aviso code { font-size: .9em; background: rgba(255, 255, 255, .6); padding: 0 .25rem; border-radius: 3px; }
+.recibo-coords { color: var(--tinta-suave); font-weight: 400; font-size: .9rem; font-variant-numeric: tabular-nums; }
+.recibo-nao-informado { color: var(--tinta-suave); font-weight: 400; }
+.detalhe-principal { min-width: 0; }
+.detalhe-mapa { margin-top: 1.5rem; max-width: 40rem; }
+/* Marcador em CSS: gota azul da cor da placa, com ponto branco */
+.marcador-local { background: none; border: 0; }
+.marcador-pin {
+  position: absolute; left: 3px; top: 0; width: 24px; height: 24px;
+  background: var(--placa); border: 3px solid #fff; border-radius: 50% 50% 50% 0;
+  transform: rotate(-45deg); box-shadow: 0 2px 6px rgba(24, 35, 58, .45);
+}
+.marcador-pin::after { content: ''; position: absolute; inset: 6px; background: #fff; border-radius: 50%; }
+.leaflet-container { font: inherit; }
+.leaflet-container a { color: var(--placa); }
+.leaflet-marker-draggable { cursor: grab; }
+
+/* ---------- Responsivo ---------- */
+@media (max-width: 760px) {
+  .detalhe-grade { grid-template-columns: 1fr; }
+  .linha-protocolo { grid-template-columns: 1fr auto; }
+  .linha-tipo { grid-column: 1 / -1; grid-row: 2; }
+  .linha-data { grid-row: 3; }
+}
+@media (max-width: 560px) {
+  .mapa { height: 16rem; }
+  .fotos-lista, .galeria { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .endereco-linha, .endereco-linha-rua { grid-template-columns: 1fr; }
+  .endereco-cep { flex-direction: column; gap: 0; }
+  .endereco-sem-cep { margin: -.75rem 0 1rem; }
+  .endereco-linha-cidade { grid-template-columns: 1fr 5.5rem; }
+  .localizacao-opcoes .botao-secundario { flex: 1 1 100%; }
+  .grade-2, .recibo-dados { grid-template-columns: 1fr; }
+  .placa-nome { font-size: 1.25rem; }
+  .cartao-estreito { padding: 1.5rem 1.1rem; }
+  .formulario { padding: 1.1rem; }
+  .busca-linha { flex-direction: column; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .carregando-ponto { animation: none; }
+}
+
+/* AdministraÃ§Ã£o */
+.admin-metricas { display:grid; grid-template-columns:repeat(auto-fit,minmax(145px,1fr)); gap:.75rem; margin:1rem 0; }
+.admin-cartao { background:var(--papel); border:1px solid var(--linha); border-radius:var(--raio); padding:1rem; margin-bottom:1rem; }
+.admin-metricas .admin-cartao { margin:0; }
+.admin-metricas strong { display:block; font-size:2rem; color:var(--placa); }
+.admin-categorias { list-style:none; padding:0; margin:0; }
+.admin-categorias li { display:flex; justify-content:space-between; gap:1rem; border-bottom:1px solid var(--linha); padding:.4rem 0; }
+.admin-filtros { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:.75rem; margin-bottom:1rem; }
+.admin-filtros .campo { margin:0; }
+.admin-acoes { display:flex; align-items:center; gap:.6rem; flex-wrap:wrap; margin:.75rem 0; }
+.admin-tabela { overflow-x:auto; background:var(--papel); border:1px solid var(--linha); border-radius:var(--raio); }
+.admin-tabela table { border-collapse:collapse; width:100%; min-width:650px; }
+.admin-tabela th,.admin-tabela td { padding:.8rem; text-align:left; vertical-align:top; border-bottom:1px solid var(--linha); }
+.admin-tabela th { background:#e3ecfa; }
+.admin-tabela select { display:block; font:inherit; max-width:100%; margin:.5rem 0; padding:.35rem; }
+.admin-tabela details { max-width:22rem; overflow-wrap:anywhere; }
+.admin-tabela summary { cursor:pointer; color:var(--placa); }
+.admin-antigo { background:#fff3e1; }
+.admin-alerta { display:block; color:#8a3500; font-size:.85rem; }
+
+/* MVP 2.0 â€” tokens e navegaÃ§Ã£o adaptados de front-dividido */
+/* ==========================================================
+   1. DESIGN SYSTEM & VARIÃVEIS CSS (:root)
+   ========================================================== */
+:root {
+    --cor-primaria: #2962FF;
+    --cor-primaria-escura: #1d4ed8;
+    --cor-primaria-hover: #1e40af;
+    --cor-verde: #4CAF50;
+    --cor-laranja: #FF9800;
+    --cor-sidebar: #eef1f6;
+    --cor-sidebar-borda: #dde2ea;
+    --cor-banner-servidor: #f8fafc;
+    --cor-secundaria: #f8fafc;
+    --cor-fundo: #f1f3f6;
+    --cor-superficie: #ffffff;
+    --cor-linha-card: #f8fafc;
+    --cor-linha-card-hover: #ffffff;
+    --cor-texto: #0F2537;
+    --cor-texto-secundario: #64748b;
+    --cor-borda: #cbd5e1;
+    --cor-borda-sutil: #e2e8f0;
+
+    /* Cores base dos Status */
+    --accent-recebida: #1d4ed8;
+    --accent-recebida-fim: #2962FF;
+    --accent-analise: #b45309;
+    --accent-analise-fim: #FF9800;
+    --accent-execucao: #c2410c;
+    --accent-execucao-fim: #ea580c;
+    --accent-concluida: #15803d;
+    --accent-concluida-fim: #4CAF50;
+
+    /* Sistema de Status Universal */
+    --status-recebida-bg: #eff6ff;
+    --status-recebida-text: #1d4ed8;
+    --status-recebida-border: #bfdbfe;
+
+    --status-analise-bg: #fef3c7;
+    --status-analise-text: #b45309;
+    --status-analise-border: #fde68a;
+
+    --status-execucao-bg: #ffedd5;
+    --status-execucao-text: #c2410c;
+    --status-execucao-border: #fed7aa;
+
+    --status-concluida-bg: #dcfce7;
+    --status-concluida-text: #15803d;
+    --status-concluida-border: #bbf7d0;
+
+    --status-nao-procedente-admin-bg: #fee2e2;
+    --status-nao-procedente-admin-text: #b91c1c;
+    --status-nao-procedente-admin-border: #fecaca;
+
+    --status-nao-procedente-cidadao-bg: #f1f5f9;
+    --status-nao-procedente-cidadao-text: #475569;
+    --status-nao-procedente-cidadao-border: #e2e8f0;
+
+    --raio-borda: 12px;
+    --raio-card-pequeno: 10px;
+    --raio-banner: 16px;
+    --transicao: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+    --sombra: 0 2px 8px rgba(15, 23, 42, 0.04);
+    --sombra-elevada: 0 12px 28px -8px rgba(15, 23, 42, 0.14), 0 4px 10px -2px rgba(15, 23, 42, 0.05);
+}
+
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+}
+
+body {
+    background-color: var(--cor-fundo);
+    color: var(--cor-texto);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    -webkit-font-smoothing: antialiased;
+}
+
+.app-layout {
+    display: flex;
+    flex: 1;
+    position: relative;
+}
+
+aside.sidebar {
+    width: 244px;
+    background-color: var(--cor-sidebar);
+    border-right: 1px solid var(--cor-sidebar-borda);
+    display: flex;
+    flex-direction: column;
+    padding: 2rem 1rem;
+    gap: 0.45rem;
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    z-index: 50;
+    flex-shrink: 0;
+}
+
+.sidebar-item {
+    display: flex;
+    align-items: center;
+    gap: 0.8rem;
+    padding: 0.72rem 0.95rem;
+    border-radius: 9px;
+    color: #475569;
+    font-size: 0.9rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: var(--transicao);
+    border: 1px solid transparent;
+    background: transparent;
+    text-align: left;
+    text-decoration: none;
+    width: 100%;
+}
+
+.sidebar-item i {
+    font-size: 0.98rem;
+    width: 20px;
+    text-align: center;
+    color: #64748b;
+    transition: var(--transicao);
+}
+
+.sidebar-item:hover {
+    background: rgba(255, 255, 255, 0.75);
+    color: var(--cor-texto);
+    border-color: var(--cor-borda-sutil);
+}
+
+.sidebar-item:hover i {
+    color: var(--cor-primaria);
+}
+
+.sidebar-item.active {
+    background: var(--cor-superficie);
+    color: var(--cor-primaria-escura);
+    font-weight: 600;
+    border-color: var(--cor-borda-sutil);
+    box-shadow: var(--sombra);
+}
+
+.sidebar-item.active i {
+    color: var(--cor-primaria-escura);
+}
+
+.sidebar-divider {
+    height: 1px;
+    background: var(--cor-sidebar-borda);
+    margin: 0.6rem 0;
+}
+
+.sidebar-item.temp-server {
+    background: rgba(255, 255, 255, 0.45);
+    border: 1px dashed #cbd5e1;
+    color: #475569;
+    font-size: 0.84rem;
+}
+
+.sidebar-item.temp-server:hover {
+    background: var(--cor-superficie);
+    color: var(--cor-texto);
+}
+
+.auth-header-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.74rem;
+    font-weight: 600;
+    color: var(--cor-primaria-escura);
+    background: var(--status-recebida-bg);
+    border: 1px solid var(--status-recebida-border);
+    padding: 0.28rem 0.68rem;
+    border-radius: 999px;
+    margin-bottom: 0.8rem;
+}
+
+
+:root { --placa:var(--cor-primaria-escura); --placa-escura:var(--cor-primaria-hover); --tinta:var(--cor-texto); --tinta-suave:#475569; --fundo:var(--cor-fundo); --linha:var(--cor-borda-sutil); --raio:12px; --largura:86rem; --fonte-texto:system-ui,sans-serif; --fonte-placa:system-ui,sans-serif; }
+body { font-family:var(--fonte-texto); font-size:1rem; }
+h1,h2 { font-family:var(--fonte-placa); font-weight:700; }
+p { margin:0 0 1rem; }
+.mvp-main { min-width:0; flex:1; display:flex; flex-direction:column; }
+.mvp-brand { display:flex; align-items:center; gap:.65rem; font-weight:750; color:var(--tinta); text-decoration:none; padding:.5rem; }
+.mvp-brand-icon { background:var(--placa); color:white; border-radius:9px; padding:.5rem; }
+.mvp-brand small,.mvp-profile small { display:block; font-size:.75rem; color:var(--tinta-suave); font-weight:400; }
+.mvp-profile { padding:.7rem .95rem; overflow-wrap:anywhere; }
+.conteudo { padding:2rem clamp(1rem,3vw,2.5rem); }
+.pagina { max-width:100%; }
+.cartao-estreito { max-width:34rem; margin:2rem auto; padding:2rem; box-shadow:var(--sombra-elevada); }
+.auth-header-badge { margin-bottom:1rem; }
+.formulario,.admin-cartao,.busca,.linha-protocolo { box-shadow:var(--sombra); }
+.campo input,.campo select,.campo textarea,.busca input { border:1px solid var(--cor-borda); border-radius:9px; }
+.botao,.botao-secundario { border-radius:9px; }
+.mvp-banner { background:var(--cor-banner-servidor); border:1px solid var(--cor-borda-sutil); border-radius:16px; padding:1.5rem; margin-bottom:1.5rem; }
+.mvp-banner p { color:var(--tinta-suave); margin:0; }
+.mvp-eyebrow { display:block; font-size:.72rem; font-weight:700; letter-spacing:.09em; color:var(--placa); margin-bottom:.5rem; }
+.admin-metricas { gap:1rem; }
+.admin-metricas .admin-cartao { border-top:4px solid var(--placa); }
+.admin-metricas .admin-cartao:nth-child(3) { border-top-color:var(--accent-execucao); }
+.admin-metricas .admin-cartao:nth-child(4) { border-top-color:var(--accent-concluida); }
+.admin-metricas .admin-cartao:nth-child(5) { border-top-color:var(--accent-analise); }
+.selo-em_analise { color:var(--status-recebida-text); background:var(--status-recebida-bg); border-color:var(--status-recebida-border); }
+.selo-em_aberto { color:var(--status-execucao-text); background:var(--status-execucao-bg); border-color:var(--status-execucao-border); }
+.selo-concluido { color:var(--status-concluida-text); background:var(--status-concluida-bg); border-color:var(--status-concluida-border); }
+.mvp-status-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:.75rem; margin:1rem 0; }
+.mvp-status-grid button { display:flex; flex-direction:column; align-items:flex-start; background:white; border:1px solid var(--linha); border-radius:12px; padding:1rem; box-shadow:var(--sombra); }
+.mvp-status-grid button strong { font-size:1.7rem; }
+.mvp-status-grid button[aria-pressed=true] { background:var(--status-recebida-bg); color:var(--placa); border-color:var(--placa); }
+@media(max-width:900px) { .app-layout { flex-direction:column; } aside.sidebar { position:static; width:100%; height:auto; padding:1rem; } .sidebar-item { width:auto; } .conteudo { padding:1rem; } }
+
+===== C:\Users\Isabela\OneDrive\Desktop\Projetos\prefeitura-conecta-integrado\frontend\src\vite-env.d.ts =====
+
+/// <reference types="vite/client" />
+interface ImportMetaEnv {
+  readonly VITE_API_URL?: string;
+  readonly VITE_BACKEND_URL?: string;
+  readonly VITE_MAPA_CENTRO?: string;
+  readonly VITE_MAPA_ZOOM?: string;
+  readonly VITE_MAPA_TILES_URL?: string;
+  readonly VITE_MAPA_ATRIBUICAO?: string;
+  readonly VITE_NOMINATIM_URL?: string;
+  readonly VITE_VIACEP_URL?: string;
+}
+interface ImportMeta { readonly env: ImportMetaEnv }
